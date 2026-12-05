@@ -1,0 +1,16 @@
+{
+  "name": "pdf-master-ashok-bhati",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "build": "vite build", "dev": "vite --host 0.0.0.0" },
+  "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/core": "7.6.11",
+    "@capacitor/filesystem": "7.1.9",
+    "@capacitor/share": "7.0.2",
+    "@capawesome/capacitor-file-picker": "7.2.0",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "5.4.624"
+  },
+  "devDependencies": { "@capacitor/cli": "7.6.11", "vite": "6.4.6" }
+}

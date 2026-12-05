@@ -1,0 +1,7 @@
+{
+  "appId": "com.ashokbhati.pdfmaster",
+  "appName": "PDF Master",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": { "androidScheme": "https" }
+}
