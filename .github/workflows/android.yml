@@ -1,0 +1,106 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install npm dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Create Android platform
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+
+      - name: Sync web assets and plugins
+        run: npx cap sync android
+
+      - name: Verify web entrypoint
+        run: test -f www/index.html
+
+      - name: Brand the launcher icon
+        continue-on-error: true
+        run: |
+          RES=android/app/src/main/res
+          if command -v convert >/dev/null 2>&1; then
+            for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+              d="mipmap-${pair%%:*}"; s="${pair##*:}"
+              for f in ic_launcher.png ic_launcher_round.png; do
+                [ -f "$RES/$d/$f" ] && convert www/icons/icon-512.png -resize ${s}x${s} "$RES/$d/$f"
+              done
+              if [ -f "$RES/$d/ic_launcher_foreground.png" ]; then
+                convert www/icons/icon-512.png -resize $((s*3/4))x$((s*3/4)) -background none \
+                  -gravity center -extent ${s}x${s} "$RES/$d/ic_launcher_foreground.png"
+              fi
+            done
+            echo "icons replaced"
+          else
+            echo "ImageMagick not available - keeping default icons"
+          fi
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdfmaster-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+      - name: Show build outputs
+        if: always()
+        run: find android/app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true

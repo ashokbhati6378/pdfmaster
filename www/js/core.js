@@ -1,0 +1,157 @@
+/* core.js — shared helpers: DOM, toast, busy, files, pdf-lib wrappers */
+export const $ = (s, r = document) => r.querySelector(s);
+export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+export const el = (tag, cls, html) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (html != null) n.innerHTML = html;
+  return n;
+};
+
+const { PDFDocument, StandardFonts, rgb, degrees } = window.PDFLib;
+export { PDFDocument, StandardFonts, rgb, degrees };
+
+export const pdfjs = window.pdfjsLib;
+pdfjs.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+
+/* ---------- feedback ---------- */
+let toastT;
+export function toast(msg, ms = 2400) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+export function busy(on, label = 'Working…') {
+  const b = document.getElementById('busy');
+  document.getElementById('busyLabel').textContent = label;
+  b.classList.toggle('hidden', !on);
+}
+
+/* ---------- modal ---------- */
+export function modal({ title, body, actions = [], onClose }) {
+  const ov = document.getElementById('overlay');
+  document.getElementById('modalTitle').textContent = title;
+  const bodyEl = document.getElementById('modalBody');
+  bodyEl.innerHTML = '';
+  if (typeof body === 'string') bodyEl.innerHTML = body;
+  else if (body) bodyEl.appendChild(body);
+  const foot = document.getElementById('modalFoot');
+  foot.innerHTML = '';
+  actions.forEach(a => {
+    const b = el('button', a.primary ? 'primary' : '', a.label);
+    b.onclick = async () => {
+      const keep = a.onClick ? await a.onClick(bodyEl, b) : false;
+      if (keep !== true) close();
+    };
+    foot.appendChild(b);
+  });
+  const api = { bodyEl, close: null, onClose };
+  function close() {
+    ov.classList.remove('open');
+    api.onClose && api.onClose();
+  }
+  api.close = close;
+  document.getElementById('modalClose').onclick = close;
+  ov.onclick = e => { if (e.target === ov) close(); };
+  ov.classList.add('open');
+  return api;
+}
+
+export function sheet(title, node) {
+  const s = document.getElementById('readerSheet');
+  document.getElementById('sheetTitle').textContent = title;
+  const b = document.getElementById('sheetBody');
+  b.innerHTML = '';
+  if (typeof node === 'string') b.innerHTML = node; else b.appendChild(node);
+  s.classList.add('open');
+  return { close: () => s.classList.remove('open'), body: b };
+}
+document.getElementById('sheetClose').onclick = () => document.getElementById('readerSheet').classList.remove('open');
+
+/* ---------- files ---------- */
+export async function fileBytes(file) {
+  return new Uint8Array(await file.arrayBuffer());
+}
+export function bytesToBlob(bytes, type = 'application/pdf') {
+  return new Blob([bytes], { type });
+}
+export function saveBytes(bytes, name, type = 'application/pdf') {
+  const blob = bytesToBlob(bytes, type);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  toast('Saved: ' + name);
+  return blob;
+}
+export function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  toast('Saved: ' + name);
+}
+export function pickFile(accept = 'application/pdf', multiple = false) {
+  return new Promise(res => {
+    const inp = document.getElementById('hiddenFile');
+    inp.value = '';
+    inp.accept = accept;
+    inp.multiple = multiple;
+    inp.onchange = () => res(multiple ? [...inp.files] : inp.files[0]);
+    inp.click();
+  });
+}
+export const kb = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+export const baseName = n => (n || 'document').replace(/\.[^.]+$/, '');
+export const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* ---------- pdf helpers ---------- */
+export async function openPdf(file, password) {
+  const bytes = file instanceof Uint8Array ? file : await fileBytes(file);
+  const doc = await pdfjs.getDocument({ data: bytes.slice(0), password }).promise;
+  return { bytes, doc };
+}
+export async function loadPdfLib(bytes) {
+  return PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+}
+export async function renderPageCanvas(doc, num, scale = 1.4) {
+  const page = await doc.getPage(num);
+  const vp = page.getViewport({ scale });
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(vp.width);
+  c.height = Math.ceil(vp.height);
+  await page.render({ canvasContext: c.getContext('2d'), viewport: vp, background: '#fff' }).promise;
+  return c;
+}
+export function canvasToJpeg(c, quality = 0.72) {
+  return c.toDataURL('image/jpeg', quality).split(',')[1];
+}
+export function canvasToPng(c) {
+  return c.toDataURL('image/png').split(',')[1];
+}
+export function b64ToBytes(b64) {
+  const bin = atob(b64), out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+export function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+/* page range parser: "1-3,5,8-" */
+export function parseRange(str, max) {
+  const set = new Set();
+  (str || '').split(',').forEach(part => {
+    part = part.trim(); if (!part) return;
+    const m = part.match(/^(\d+)?\s*-\s*(\d+)?$/);
+    if (m) {
+      const a = m[1] ? +m[1] : 1, b = m[2] ? +m[2] : max;
+      for (let i = Math.max(1, a); i <= Math.min(max, b); i++) set.add(i);
+    } else if (/^\d+$/.test(part)) set.add(+part);
+  });
+  return [...set].sort((a, b) => a - b);
+}

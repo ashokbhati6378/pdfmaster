@@ -1,0 +1,11 @@
+# Ignore build output and dependencies. GitHub Actions regenerates them.
+node_modules/
+android/
+dist/
+.gradle/
+*.apk
+*.aab
+*.keystore
+*.jks
+.DS_Store
+Thumbs.db

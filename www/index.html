@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=5" />
+<meta name="theme-color" content="#0b0f17" />
+<title>PDF Master</title>
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="icons/icon-192.png" />
+<link rel="apple-touch-icon" href="icons/icon-180.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="description" content="Offline PDF reader, scanner and editor by ASHOK BHATI." />
+<link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+
+<!-- ================= HOME ================= -->
+<section id="view-home" class="view active">
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">P</span>
+      <div>
+        <h1>PDF Master</h1>
+        <small id="homeSub">by ASHOK BHATI · all-in-one PDF &amp; scan toolkit</small>
+      </div>
+    </div>
+    <button class="icon-btn" id="btnTheme" title="Toggle theme">◐</button>
+  </header>
+
+  <div class="pad">
+    <button class="cta" id="btnOpenPdf">
+      <span class="cta-ico">＋</span>
+      <span><b>Open PDF</b><small>Read, annotate &amp; edit</small></span>
+    </button>
+
+    <div class="section-head"><h2>Recent</h2><button class="link" id="btnClearRecent">Clear</button></div>
+    <div id="recentList" class="recent-list"></div>
+    <div id="recentEmpty" class="empty">No recent files yet. Open a PDF to get started.</div>
+
+    <div class="section-head"><h2>Quick tools</h2></div>
+    <div class="grid" id="quickGrid"></div>
+
+    <p class="muted" style="text-align:center;margin:26px 0 8px">Made with ♥ by <b style="color:var(--accent)">ASHOK BHATI</b></p>
+  </div>
+</section>
+
+<!-- ================= TOOLS ================= -->
+<section id="view-tools" class="view">
+  <header class="topbar">
+    <button class="icon-btn" data-back>←</button>
+    <h1>Tools</h1>
+    <span style="width:40px"></span>
+  </header>
+  <div class="pad" id="toolsRoot"></div>
+</section>
+
+<!-- ================= READER ================= -->
+<section id="view-reader" class="view">
+  <header class="topbar reader-bar">
+    <button class="icon-btn" data-back>←</button>
+    <h1 id="readerTitle" class="ellipsis">document.pdf</h1>
+    <button class="icon-btn" id="btnSearch">🔍</button>
+  </header>
+
+  <div class="reader-tools">
+    <button id="btnThumbs">Pages</button>
+    <button id="btnZoomOut">–</button>
+    <span id="zoomLabel">100%</span>
+    <button id="btnZoomIn">+</button>
+    <button id="btnNight">Night</button>
+    <button id="btnMore">⋮</button>
+  </div>
+
+  <div id="searchBar" class="searchbar hidden">
+    <input id="searchInput" placeholder="Search in document…" />
+    <span id="searchCount" class="muted"></span>
+    <button id="searchPrev">↑</button>
+    <button id="searchNext">↓</button>
+    <button id="searchClose">✕</button>
+  </div>
+
+  <div id="pageWrap" class="page-wrap"></div>
+
+  <div id="thumbDrawer" class="drawer">
+    <div class="drawer-head"><b>Pages</b><button id="thumbClose" class="icon-btn">✕</button></div>
+    <div id="thumbGrid" class="thumb-grid"></div>
+  </div>
+
+  <div id="readerSheet" class="sheet">
+    <div class="sheet-head"><b id="sheetTitle">Document</b><button id="sheetClose" class="icon-btn">✕</button></div>
+    <div id="sheetBody" class="sheet-body"></div>
+  </div>
+
+  <footer class="pagebar">
+    <span id="pageLabel">1 / 1</span>
+    <input id="pageJump" type="number" min="1" value="1" />
+    <button id="btnJump">Go</button>
+  </footer>
+</section>
+
+<!-- ================= GENERIC TOOL VIEW ================= -->
+<section id="view-tool" class="view">
+  <header class="topbar">
+    <button class="icon-btn" data-back>←</button>
+    <h1 id="toolTitle">Tool</h1>
+    <span style="width:40px"></span>
+  </header>
+  <div class="pad" id="toolRoot"></div>
+</section>
+
+<!-- ================= BOTTOM NAV ================= -->
+<nav class="tabbar" id="tabbar">
+  <button data-go="home" class="active"><i>🏠</i><span>Home</span></button>
+  <button data-go="tools"><i>🧰</i><span>Tools</span></button>
+  <button data-go="scan"><i>📷</i><span>Scan</span></button>
+  <button data-go="about"><i>ⓘ</i><span>About</span></button>
+</nav>
+
+<!-- overlays -->
+<div id="overlay" class="overlay">
+  <div class="modal" id="modal">
+    <div class="modal-head"><b id="modalTitle">Title</b><button id="modalClose" class="icon-btn">✕</button></div>
+    <div id="modalBody" class="modal-body"></div>
+    <div id="modalFoot" class="modal-foot"></div>
+  </div>
+</div>
+
+<div id="busy" class="busy hidden"><div class="spinner"></div><p id="busyLabel">Working…</p></div>
+<div id="toast" class="toast"></div>
+<input type="file" id="hiddenFile" hidden />
+
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/pdf-lib.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/mammoth.browser.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
