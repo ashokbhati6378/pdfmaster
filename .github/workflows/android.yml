@@ -61,24 +61,19 @@ jobs:
         run: test -f www/index.html
 
       - name: Brand the launcher icon
-        continue-on-error: true
         run: |
           RES=android/app/src/main/res
-          if command -v convert >/dev/null 2>&1; then
-            for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
-              d="mipmap-${pair%%:*}"; s="${pair##*:}"
-              for f in ic_launcher.png ic_launcher_round.png; do
-                [ -f "$RES/$d/$f" ] && convert www/icons/icon-512.png -resize ${s}x${s} "$RES/$d/$f"
-              done
-              if [ -f "$RES/$d/ic_launcher_foreground.png" ]; then
-                convert www/icons/icon-512.png -resize $((s*3/4))x$((s*3/4)) -background none \
-                  -gravity center -extent ${s}x${s} "$RES/$d/ic_launcher_foreground.png"
-              fi
-            done
-            echo "icons replaced"
-          else
-            echo "ImageMagick not available - keeping default icons"
-          fi
+          # Drop the adaptive-icon XML so the launcher uses our PNG directly
+          rm -f "$RES/mipmap-anydpi-v26/ic_launcher.xml" "$RES/mipmap-anydpi-v26/ic_launcher_round.xml"
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            d="mipmap-${pair%%:*}"; s="${pair##*:}"
+            src="www/icons/android/ic_launcher_${s}.png"
+            test -f "$src"
+            mkdir -p "$RES/$d"
+            cp "$src" "$RES/$d/ic_launcher.png"
+            cp "$src" "$RES/$d/ic_launcher_round.png"
+            echo "$d <- $src"
+          done
 
       - name: Cache Gradle
         uses: actions/cache@v4
