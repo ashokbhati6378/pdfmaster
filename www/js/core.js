@@ -78,23 +78,79 @@ export async function fileBytes(file) {
 export function bytesToBlob(bytes, type = 'application/pdf') {
   return new Blob([bytes], { type });
 }
-export function saveBytes(bytes, name, type = 'application/pdf') {
-  const blob = bytesToBlob(bytes, type);
+function webDownload(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
   toast('Saved: ' + name);
-  return blob;
+}
+
+/* On Android (Capacitor) a blob download does nothing, so write the file with the
+   Filesystem plugin and open the system share sheet. Falls back to a download link. */
+async function nativeDeliver(blob, name) {
+  const Cap = window.Capacitor;
+  if (!Cap || !Cap.isNativePlatform || !Cap.isNativePlatform()) return false;
+  const Fs = Cap.Plugins && Cap.Plugins.Filesystem;
+  const Sh = Cap.Plugins && Cap.Plugins.Share;
+  if (!Fs) return false;
+  try {
+    const b64 = await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(String(fr.result).split(',')[1]);
+      fr.onerror = rej;
+      fr.readAsDataURL(blob);
+    });
+    const safe = name.replace(/[\\/:*?"<>|]+/g, '-');
+    const written = await Fs.writeFile({ path: safe, data: b64, directory: 'CACHE', recursive: true });
+    if (Sh) {
+      await Sh.share({ title: safe, url: written.uri, dialogTitle: 'Save or share ' + safe });
+    } else {
+      toast('Saved to app storage: ' + safe);
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+export function saveBytes(bytes, name, type = 'application/pdf') {
+  return saveBlob(bytesToBlob(bytes, type), name);
 }
 export function saveBlob(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-  toast('Saved: ' + name);
+  nativeDeliver(blob, name).then(ok => { if (!ok) webDownload(blob, name); });
+  return blob;
+}
+
+export async function shareBlob(blob, name) {
+  const Cap = window.Capacitor;
+  const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
+  // Android WebView has no navigator.share for files — use the Capacitor plugins.
+  if (Cap && Cap.isNativePlatform && Cap.isNativePlatform()) {
+    const Fs = Cap.Plugins && Cap.Plugins.Filesystem;
+    const Sh = Cap.Plugins && Cap.Plugins.Share;
+    if (Fs && Sh) {
+      try {
+        const b64 = await new Promise(res => {
+          const fr = new FileReader();
+          fr.onload = () => res(String(fr.result).split(',')[1]);
+          fr.readAsDataURL(blob);
+        });
+        const safe = name.replace(/[\\/:*?"<>|]+/g, '-');
+        const w = await Fs.writeFile({ path: safe, data: b64, directory: 'CACHE', recursive: true });
+        await Sh.share({ title: safe, url: w.uri, dialogTitle: 'Share ' + safe });
+        return true;
+      } catch (_) { /* fall through */ }
+    }
+  }
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return true; } catch (_) { return true; }
+  }
+  if (navigator.share) {
+    try { await navigator.share({ title: name, text: name }); return true; } catch (_) { return true; }
+  }
+  return false;
 }
 export function pickFile(accept = 'application/pdf', multiple = false) {
   return new Promise(res => {

@@ -1,5 +1,5 @@
 /* reader.js — continuous pdf.js viewer */
-import { $, el, toast, busy, sheet, saveBytes, kb, baseName } from './core.js';
+import { $, el, toast, busy, sheet, saveBytes, kb, baseName, shareBlob } from './core.js';
 import { updateFile } from './db.js';
 import { showView } from './app.js';
 
@@ -220,12 +220,8 @@ $('#btnMore').onclick = () => {
   };
   add('🔗 Share document', async () => {
     const blob = new Blob([V.rec.bytes], { type: 'application/pdf' });
-    const file = new File([blob], V.rec.name, { type: 'application/pdf' });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file], title: V.rec.name }); } catch (_) {}
-    } else if (navigator.share) {
-      try { await navigator.share({ title: V.rec.name, text: V.rec.name }); } catch (_) {}
-    } else toast('Sharing not supported here');
+    const ok = await shareBlob(blob, V.rec.name);
+    if (!ok) toast('Sharing not supported here — use Save a copy');
   }, 'Opens the system share sheet');
 
   add('🖨️ Print', () => {
