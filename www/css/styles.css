@@ -41,8 +41,8 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .brand{display:flex;align-items:center;gap:12px;flex:1;min-width:0}
 .brand h1{font-size:22px}
 .brand small{color:var(--muted);font-size:12px}
-.logo{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-weight:800;
-  background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff}
+.logo{width:40px;height:40px;border-radius:12px;display:block;object-fit:cover;
+  background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:0 4px 14px rgba(79,140,255,.35)}
 .icon-btn{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-size:18px;
   background:var(--card);color:var(--text)}
 .icon-btn:active{transform:scale(.94)}

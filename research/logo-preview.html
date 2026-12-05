@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body{background:#0b0f17;color:#e9eef7;font-family:system-ui;margin:0;padding:24px}
+h3{font-size:14px;color:#8b98b0;margin:8px 0}
+.row{display:flex;gap:24px;flex-wrap:wrap}
+figure{margin:0;text-align:center}
+canvas{width:200px;height:200px;border-radius:22px}
+figcaption{font-size:12px;color:#8b98b0;margin-top:8px}
+</style></head><body>
+<div class="row" id="row"></div>
+<script>
+const S = 512;
+function rr(x,a,b,w,h,r){x.beginPath();x.moveTo(a+r,b);x.arcTo(a+w,b,a+w,b+h,r);x.arcTo(a+w,b+h,a,b+h,r);x.arcTo(a,b+h,a,b,r);x.arcTo(a,b,a+w,b,r);x.closePath();}
+function base(x){
+  const g=x.createLinearGradient(0,0,S,S);
+  g.addColorStop(0,'#2b4bff'); g.addColorStop(.55,'#4f46e5'); g.addColorStop(1,'#8b3dff');
+  rr(x,0,0,S,S,112); x.fillStyle=g; x.fill();
+  const rad=x.createRadialGradient(120,80,10,120,80,420);
+  rad.addColorStop(0,'rgba(255,255,255,.28)'); rad.addColorStop(1,'rgba(255,255,255,0)');
+  x.fillStyle=rad; rr(x,0,0,S,S,112); x.fill();
+}
+function shadow(x,fn){x.save();x.shadowColor='rgba(4,8,20,.45)';x.shadowBlur=34;x.shadowOffsetY=14;fn();x.restore();}
+
+// A - page with cut-out P
+function A(ctx){
+  base(ctx);
+  shadow(ctx,()=>{ rr(ctx,146,84,220,340,24); ctx.fillStyle='#fff'; ctx.fill(); });
+  ctx.beginPath(); ctx.moveTo(300,84); ctx.lineTo(366,150); ctx.lineTo(300,150); ctx.closePath();
+  ctx.fillStyle='#dfe6ff'; ctx.fill();
+  ctx.save();
+  ctx.globalCompositeOperation='destination-out';
+  ctx.font='800 190px system-ui,sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('P', 246, 300);
+  ctx.restore();
+  rr(ctx,176,392,160,14,7); ctx.fillStyle='#e11d48'; ctx.fill();
+}
+// B - white page + solid gradient P badge
+function B(ctx){
+  base(ctx);
+  shadow(ctx,()=>{ rr(ctx,126,78,260,356,26); ctx.fillStyle='#fff'; ctx.fill(); });
+  ctx.beginPath(); ctx.moveTo(310,78); ctx.lineTo(386,154); ctx.lineTo(310,154); ctx.closePath();
+  ctx.fillStyle='#e2e8ff'; ctx.fill();
+  const g=ctx.createLinearGradient(150,190,370,400);
+  g.addColorStop(0,'#2b4bff'); g.addColorStop(1,'#8b3dff');
+  shadow(ctx,()=>{ rr(ctx,160,196,192,192,44); ctx.fillStyle=g; ctx.fill(); });
+  ctx.fillStyle='#fff'; ctx.font='800 150px system-ui,sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('P', 258, 296);
+  rr(ctx,176,404,160,12,6); ctx.fillStyle='#c7d2fe'; ctx.fill();
+}
+// C - flat dark navy + glossy P ribbon
+function C(ctx){
+  const g=ctx.createLinearGradient(0,0,S,S); g.addColorStop(0,'#0f172a'); g.addColorStop(1,'#1e293b');
+  rr(ctx,0,0,S,S,112); ctx.fillStyle=g; ctx.fill();
+  const gl=ctx.createRadialGradient(150,110,20,150,110,400);
+  gl.addColorStop(0,'rgba(79,140,255,.45)'); gl.addColorStop(1,'rgba(79,140,255,0)');
+  ctx.fillStyle=gl; rr(ctx,0,0,S,S,112); ctx.fill();
+  ctx.save(); ctx.shadowColor='rgba(0,0,0,.5)'; ctx.shadowBlur=30; ctx.shadowOffsetY=12;
+  rr(ctx,150,86,212,340,26); ctx.fillStyle='#f8fafc'; ctx.fill(); ctx.restore();
+  ctx.beginPath(); ctx.moveTo(300,86); ctx.lineTo(362,148); ctx.lineTo(300,148); ctx.closePath(); ctx.fillStyle='#cbd5e1'; ctx.fill();
+  const g2=ctx.createLinearGradient(180,180,340,400); g2.addColorStop(0,'#4f8cff'); g2.addColorStop(1,'#8b5cf6');
+  ctx.font='800 210px system-ui,sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle=g2; ctx.fillText('P',252,300);
+  rr(ctx,180,388,148,14,7); ctx.fillStyle='#e11d48'; ctx.fill();
+}
+// D - monogram AB with document fold
+function D(ctx){
+  base(ctx);
+  shadow(ctx,()=>{ rr(ctx,128,92,256,328,28); ctx.fillStyle='#ffffff'; ctx.fill(); });
+  ctx.beginPath(); ctx.moveTo(312,92); ctx.lineTo(384,164); ctx.lineTo(312,164); ctx.closePath(); ctx.fillStyle='#dfe6ff'; ctx.fill();
+  const g=ctx.createLinearGradient(160,200,352,400); g.addColorStop(0,'#1d4ed8'); g.addColorStop(1,'#7c3aed');
+  ctx.fillStyle=g; ctx.font='800 132px system-ui,sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('AB',256,300);
+  rr(ctx,196,376,120,12,6); ctx.fillStyle='#94a3b8'; ctx.fill();
+}
+const variants=[['A · cut-out P',A],['B · P badge',B],['C · navy classic',C],['D · AB monogram',D]];
+const row=document.getElementById('row');
+variants.forEach(([name,fn],i)=>{
+  const fig=document.createElement('figure');
+  const c=document.createElement('canvas'); c.width=c.height=S; c.id='logo'+i;
+  fn(c.getContext('2d'));
+  const cap=document.createElement('figcaption'); cap.textContent=name;
+  fig.append(c,cap); row.appendChild(fig);
+});
+</script></body></html>
