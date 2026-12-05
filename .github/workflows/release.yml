@@ -1,0 +1,128 @@
+name: Play Store AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'generate-key (one time) or build'
+        type: choice
+        options: [build, generate-key]
+        default: build
+      pass:
+        description: 'Keystore password (only for generate-key)'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  key:
+    if: inputs.mode == 'generate-key'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate upload keystore
+        env:
+          PASS: ${{ inputs.pass }}
+        run: |
+          test -n "$PASS"
+          keytool -genkeypair -v -keystore upload.jks -alias pdfmaster \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$PASS" -keypass "$PASS" \
+            -dname "CN=Ashok Bhati, OU=PDF Master, O=ASHOK BHATI, L=New Delhi, ST=Delhi, C=IN"
+          base64 -w0 upload.jks > keystore.b64
+          echo "keystore bytes: $(wc -c < keystore.b64)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upload-keystore
+          path: |
+            upload.jks
+            keystore.b64
+          retention-days: 1
+
+  bundle:
+    if: inputs.mode == 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      KEYSTORE_PATH: ${{ github.workspace }}/android/upload.jks
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      - name: npm install
+        run: npm install --no-audit --no-fund
+
+      - name: Create Android platform
+        run: |
+          if [ ! -d android ]; then npx cap add android; fi
+          npx cap sync android
+
+      - name: Brand the launcher icon
+        run: |
+          RES=android/app/src/main/res
+          rm -f "$RES/mipmap-anydpi-v26/ic_launcher.xml" "$RES/mipmap-anydpi-v26/ic_launcher_round.xml"
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            d="mipmap-${pair%%:*}"; s="${pair##*:}"
+            src="www/icons/launcher/ic_launcher_${s}.png"
+            test -f "$src"
+            mkdir -p "$RES/$d"
+            cp "$src" "$RES/$d/ic_launcher.png"
+            cp "$src" "$RES/$d/ic_launcher_round.png"
+          done
+
+      - name: Decode upload keystore
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/upload.jks
+
+      - name: Inject signing config
+        run: |
+          python3 - <<'PY'
+          p = 'android/app/build.gradle'
+          s = open(p).read()
+          if 'signingConfigs' not in s:
+              s = s.replace('android {', '''android {
+              signingConfigs {
+                  release {
+                      storeFile file(System.getenv("KEYSTORE_PATH"))
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASSWORD")
+                  }
+              }
+          ''', 1)
+          s = s.replace('release {\n            minifyEnabled false',
+                        'release {\n            signingConfig signingConfigs.release\n            minifyEnabled false', 1)
+          open(p, 'w').write(s)
+          print('signing injected' if 'signingConfigs' in s else 'FAILED')
+          PY
+
+      - name: Build signed AAB
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfmaster-play-aab
+          path: android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 90
