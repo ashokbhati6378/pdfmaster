@@ -1339,7 +1339,7 @@ export async function vaultTool(root) {
         </div>`);
       row.querySelector('[data-unhide]').onclick = e => {
         e.stopPropagation();
-        if (host.unhide(it.n)) { toast('Restored to Downloads/PDF Master'); refreshHidden(); }
+        if (host.unhide(it.n)) { toast('Restored to Gallery (Pictures/Movies)'); refreshHidden(); }
         else toast('Could not restore that file');
       };
       row.querySelector('[data-del]').onclick = e => {
@@ -1359,7 +1359,7 @@ export async function vaultTool(root) {
           if (!data) return toast('Could not open that image');
           modal({
             title: it.n,
-            body: `<img src="data:image/jpeg;base64,${data}" style="width:100%;border-radius:14px;display:block" alt="">`,
+            body: `<img src="data:${/\.(png)$/i.test(it.n) ? 'image/png' : /\.(webp)$/i.test(it.n) ? 'image/webp' : /\.(gif)$/i.test(it.n) ? 'image/gif' : 'image/jpeg'};base64,${data}" style="width:100%;border-radius:14px;display:block" alt="">`,
             actions: [{ label: 'Close', primary: true }],
           });
         };

@@ -456,6 +456,18 @@ export async function ensureVaultUnlocked() {
 }
 
 export async function openPrivateSpace() {
+  const host = window.PdfMasterHost;
+  if (host && host.hasAllFiles && !host.hasAllFiles()) {
+    modal({
+      title: 'Allow file access',
+      body: '<p class="note">Private space lives in hidden phone storage. Grant “All files” access to unlock your encrypted photos and videos — nothing leaves your device.</p>',
+      actions: [
+        { label: 'Not now' },
+        { label: 'Allow access', primary: true, onClick: () => { host.requestAllFiles(); return true; } },
+      ],
+    });
+    return;
+  }
   const ok = await ensureVaultUnlocked();
   if (!ok) return;
   showView('tool');
