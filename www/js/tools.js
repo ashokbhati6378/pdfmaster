@@ -1315,7 +1315,7 @@ export async function vaultTool(root) {
     return;
   }
   toolbarBtn(root, 'Lock private space', () => window.dispatchEvent(new Event('pdfmaster-lock')), 'ghost');
-  root.appendChild(el('p', 'note', 'Hidden photos and videos are encrypted with AES-256 using your PIN and stored in hidden phone storage, so they stay safe even if the app is uninstalled and reinstalled. Large files (30–40 MB) are handled on the device.'));
+  root.appendChild(el('p', 'note', 'Only the photos and videos you pick are moved into the encrypted vault. Every other file stays in your phone and gallery untouched. Hidden items are AES-256 encrypted and survive app reinstall.'));
 
   const hiddenList = el('div', 'file-list');
   const mediaList = el('div', 'file-list');

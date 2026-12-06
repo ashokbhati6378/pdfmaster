@@ -178,7 +178,90 @@ export async function renderHome() {
 }
 
 /* ---------- library ---------- */
+function mimeFromName(n) {
+  const e = String(n || '').split('.').pop().toLowerCase();
+  if (e === 'png') return 'image/png';
+  if (e === 'webp') return 'image/webp';
+  if (e === 'gif') return 'image/gif';
+  if (e === 'jpg' || e === 'jpeg') return 'image/jpeg';
+  if (e === 'mp4') return 'video/mp4';
+  if (e === 'mkv') return 'video/x-matroska';
+  if (e === 'pdf') return 'application/pdf';
+  return '*/*';
+}
+
+/* Phone files stay exactly where they are — the app only reads them. */
+function renderPhoneFiles() {
+  const host = window.PdfMasterHost;
+  const box = $('#libList');
+  const empty = $('#libEmpty');
+  box.innerHTML = '';
+  empty.classList.add('hidden');
+  $('#libSort').textContent = 'Read-only';
+
+  if (!host || !host.listPdfs) {
+    $('#libCount').textContent = 'App only';
+    empty.innerHTML = `<span>${ic('folder', 26)}</span><b>Phone files need the Android app</b>Open PDF Master on your phone to see the documents already on the device.`;
+    empty.classList.remove('hidden');
+    return;
+  }
+  if (!host.hasAllFiles || !host.hasAllFiles()) {
+    $('#libCount').textContent = 'Permission needed';
+    box.appendChild(el('p', 'note', 'Allow “All files” access to see the documents, photos and videos already on your phone. Nothing is moved, copied or uploaded.'));
+    const b = el('button', 'btn primary', 'Allow file access');
+    b.onclick = () => host.requestAllFiles();
+    box.appendChild(b);
+    return;
+  }
+
+  let pdfs = [], media = [];
+  try { pdfs = JSON.parse(host.listPdfs() || '[]'); } catch (_) { }
+  try { media = host.listMedia ? JSON.parse(host.listMedia() || '[]') : []; } catch (_) { }
+  const q = state.libQ.trim().toLowerCase();
+  if (q) {
+    pdfs = pdfs.filter(x => String(x.n || '').toLowerCase().includes(q));
+    media = media.filter(x => String(x.n || '').toLowerCase().includes(q));
+  }
+  const items = [
+    ...pdfs.map(x => ({ ...x, k: 'pdf' })),
+    ...media.map(x => ({ ...x, k: x.t === 'video' ? 'video' : 'image' })),
+  ];
+  $('#libCount').textContent = `${items.length} file${items.length === 1 ? '' : 's'} on phone`;
+  box.appendChild(el('p', 'note', 'These files stay on your phone. Opening a PDF reads a copy inside the app — the original is untouched. Photos and videos open in your gallery app.'));
+
+  items.slice(0, 300).forEach(it => {
+    const kind = it.k === 'video' ? 'video' : it.k === 'image' ? 'image' : 'doc';
+    const label = it.k === 'pdf' ? 'PDF' : it.k === 'video' ? 'Video' : 'Photo';
+    const row = el('div', 'file-row', `
+      <span class="fr-thumb">${ic(kind, 18)}</span>
+      <div class="fr-body"><b>${escapeHtml(it.n || 'file')}</b><small>${fmtSize(it.s || 0)} · ${label} · on your phone</small></div>
+      <span class="chev">${ic('chevron', 17)}</span>`);
+    row.tabIndex = 0;
+    row.onclick = async () => {
+      if (it.k === 'pdf') {
+        busy(true, 'Opening…');
+        const data = it.p && host.readFile ? host.readFile(it.p) : (it.u && host.readUri ? host.readUri(it.u) : null);
+        if (!data) { busy(false); return toast('Could not read that file'); }
+        const rec = await saveToLibrary(it.n || 'document.pdf', b64ToBytes(data));
+        busy(false);
+        toast('Opened ' + rec.name);
+        openReader(rec);
+      } else {
+        const ok = host.openUri ? host.openUri(it.u || it.p, mimeFromName(it.n)) : false;
+        if (!ok) toast('No gallery app found to open this file');
+      }
+    };
+    box.appendChild(row);
+  });
+
+  if (!items.length) {
+    empty.innerHTML = `<span>${ic('folder', 26)}</span><b>No files found</b>Your phone storage has no documents, photos or videos yet.`;
+    empty.classList.remove('hidden');
+  }
+}
+
 function renderFiles() {
+  if (state.libFilter === 'phone') { renderPhoneFiles(); return; }
   allFiles().then(list => {
     state.files = list;
     const q = state.libQ.trim().toLowerCase();

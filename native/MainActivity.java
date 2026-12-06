@@ -596,6 +596,19 @@ public class MainActivity extends BridgeActivity {
     }
 
     @JavascriptInterface
+    public boolean openUri(String ref, String mime) {
+      try {
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(Uri.parse(ref), mime == null || mime.isEmpty() ? "*/*" : mime);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
+        return true;
+      } catch (Exception e) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface
     public boolean hideFile(String ref, String name) {
       if (sVaultKey == null) return false;
       byte[] bytes = readBytes(ref);
@@ -650,16 +663,16 @@ public class MainActivity extends BridgeActivity {
       if (b == null) return false;
       boolean ok;
       try {
-        String name = f.getName();
-        String ext = extOf(name);
+        String base = f.getName();
+        String ext = extOf(base);
         boolean img = isImage(ext);
         boolean vid = isVideo(ext);
         String folder = (img ? Environment.DIRECTORY_PICTURES
             : vid ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_DOWNLOADS) + "/PDF Master";
         if (Build.VERSION.SDK_INT >= 29) {
           ContentValues cv = new ContentValues();
-          cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-          cv.put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(name));
+          cv.put(MediaStore.MediaColumns.DISPLAY_NAME, base);
+          cv.put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(base));
           cv.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
           Uri target = img ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI
               : vid ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -677,7 +690,7 @@ public class MainActivity extends BridgeActivity {
                   : vid ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_DOWNLOADS),
               "PDF Master");
           if (!dir.exists() && !dir.mkdirs()) return false;
-          try (FileOutputStream out = new FileOutputStream(new File(dir, name))) {
+          try (FileOutputStream out = new FileOutputStream(new File(dir, base))) {
             out.write(b);
           }
           ok = true;
