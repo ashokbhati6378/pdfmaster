@@ -18,6 +18,8 @@ import android.print.PrintManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.webkit.JavascriptInterface;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
@@ -27,7 +29,17 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.KeyStore;
+import java.security.SecureRandom;
 import java.util.concurrent.Executor;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.Mac;
+import javax.crypto.SecretKey;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -293,7 +305,22 @@ public class MainActivity extends BridgeActivity {
       }
     }
 
-    private String readPin(File f) {
+    /* ---- PIN + AES-256 encryption for the vault ---- */
+
+    private static final String PIN_CHECK = "pdfmaster-vault";
+    private static final String KEK_ALIAS = "pdfmaster-vault-kek";
+    private static final byte[] VAULT_MAGIC = { 'P', 'M', 'V', '1' };
+    private static SecretKeySpec sVaultKey = null;
+
+    private File pinFile() {
+      return new File(vaultRoot(), ".pin");
+    }
+
+    private File keyFile() {
+      return new File(vaultRoot(), ".key");
+    }
+
+    private byte[] readAll(File f) {
       try {
         if (!f.exists()) return null;
         byte[] b = new byte[(int) f.length()];
@@ -301,19 +328,28 @@ public class MainActivity extends BridgeActivity {
           int off = 0, n;
           while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n;
         }
-        String s = new String(b, "UTF-8").trim();
-        return s.length() ? s : null;
+        return b;
       } catch (Exception e) {
         return null;
       }
     }
 
-    private boolean writePin(File f, String hash) {
+    private String readString(File f) {
+      byte[] b = readAll(f);
+      if (b == null) return null;
+      try {
+        return new String(b, "UTF-8").trim();
+      } catch (Exception e) {
+        return null;
+      }
+    }
+
+    private boolean writeBytes(File f, byte[] data) {
       try {
         File dir = f.getParentFile();
         if (dir != null && !dir.exists()) dir.mkdirs();
         try (FileOutputStream out = new FileOutputStream(f)) {
-          out.write(hash.getBytes("UTF-8"));
+          out.write(data);
         }
         return true;
       } catch (Exception e) {
@@ -321,24 +357,165 @@ public class MainActivity extends BridgeActivity {
       }
     }
 
-    @JavascriptInterface
-    public String getPin() {
-      File ext = new File(vaultRoot(), ".pin");
-      File in = new File(getFilesDir(), ".pin");
-      String s = readPin(ext);
-      if (s == null) {
-        s = readPin(in);
-        // promote a PIN saved before storage access was granted
-        if (s != null) writePin(ext, s);
+    private boolean writeString(File f, String s) {
+      try {
+        return writeBytes(f, s.getBytes("UTF-8"));
+      } catch (Exception e) {
+        return false;
       }
-      return s;
+    }
+
+    private String pbkdfAlgo() {
+      try {
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        return "sha256";
+      } catch (Exception e) {
+        return "sha1";
+      }
+    }
+
+    private byte[] pbkdf2(String pin, byte[] salt, String algo) throws Exception {
+      boolean sha1 = "sha1".equals(algo);
+      PBEKeySpec spec = new PBEKeySpec(pin.toCharArray(), salt, sha1 ? 60000 : 120000, 256);
+      return SecretKeyFactory.getInstance(sha1 ? "PBKDF2WithHmacSHA1" : "PBKDF2WithHmacSHA256")
+          .generateSecret(spec).getEncoded();
+    }
+
+    private String hmacB64(byte[] key, String msg) throws Exception {
+      Mac m = Mac.getInstance("HmacSHA256");
+      m.init(new SecretKeySpec(key, "HmacSHA256"));
+      return Base64.encodeToString(m.doFinal(msg.getBytes("UTF-8")), Base64.NO_WRAP);
+    }
+
+    private SecretKey keystoreKey() throws Exception {
+      KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+      ks.load(null);
+      if (ks.containsAlias(KEK_ALIAS)) {
+        return ((KeyStore.SecretKeyEntry) ks.getEntry(KEK_ALIAS, null)).getSecretKey();
+      }
+      KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+      kg.init(new KeyGenParameterSpec.Builder(KEK_ALIAS,
+          KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+          .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+          .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+          .build());
+      kg.generateKey();
+      return ((KeyStore.SecretKeyEntry) ks.getEntry(KEK_ALIAS, null)).getSecretKey();
+    }
+
+    private void wrapVaultKey(byte[] key) {
+      try {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, keystoreKey());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(c.getIV());
+        out.write(c.doFinal(key));
+        writeBytes(keyFile(), out.toByteArray());
+      } catch (Exception ignored) { /* keep PIN-only unlock */ }
+    }
+
+    private byte[] unwrapVaultKey() {
+      try {
+        byte[] data = readAll(keyFile());
+        if (data == null || data.length < 13) return null;
+        byte[] iv = java.util.Arrays.copyOfRange(data, 0, 12);
+        byte[] ct = java.util.Arrays.copyOfRange(data, 12, data.length);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE, keystoreKey(), new GCMParameterSpec(128, iv));
+        return c.doFinal(ct);
+      } catch (Exception e) {
+        return null;
+      }
     }
 
     @JavascriptInterface
-    public boolean setPin(String hash) {
-      writePin(new File(getFilesDir(), ".pin"), hash);
-      boolean ok = writePin(new File(vaultRoot(), ".pin"), hash);
-      return ok;
+    public boolean hasVaultPin() {
+      return pinFile().exists();
+    }
+
+    @JavascriptInterface
+    public String getPin() {
+      return readString(pinFile());
+    }
+
+    @JavascriptInterface
+    public boolean setupVault(String pin) {
+      try {
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
+        String algo = pbkdfAlgo();
+        byte[] key = pbkdf2(pin, salt, algo);
+        JSONObject o = new JSONObject();
+        o.put("salt", Base64.encodeToString(salt, Base64.NO_WRAP));
+        o.put("check", hmacB64(key, PIN_CHECK));
+        o.put("a", algo);
+        o.put("v", 3);
+        writeString(pinFile(), o.toString());
+        sVaultKey = new SecretKeySpec(key, "AES");
+        wrapVaultKey(key);
+        encryptExisting();
+        return true;
+      } catch (Exception e) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface
+    public boolean unlockVault(String pin) {
+      try {
+        JSONObject o = new JSONObject(readString(pinFile()));
+        byte[] salt = Base64.decode(o.getString("salt"), Base64.NO_WRAP);
+        byte[] key = pbkdf2(pin, salt, o.optString("a", "sha256"));
+        if (!hmacB64(key, PIN_CHECK).equals(o.getString("check"))) return false;
+        sVaultKey = new SecretKeySpec(key, "AES");
+        wrapVaultKey(key);
+        encryptExisting();
+        return true;
+      } catch (Exception e) {
+        return false; /* legacy PIN file — JS upgrades it with setupVault() */
+      }
+    }
+
+    @JavascriptInterface
+    public boolean unlockVaultWithBiometric() {
+      if (sVaultKey != null) return true;
+      byte[] key = unwrapVaultKey();
+      if (key == null) return false;
+      sVaultKey = new SecretKeySpec(key, "AES");
+      encryptExisting();
+      return true;
+    }
+
+    @JavascriptInterface
+    public void lockVault() {
+      sVaultKey = null;
+    }
+
+    private byte[] encryptVault(byte[] plain) throws Exception {
+      Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+      c.init(Cipher.ENCRYPT_MODE, sVaultKey);
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      out.write(VAULT_MAGIC);
+      out.write(c.getIV());
+      out.write(c.doFinal(plain));
+      return out.toByteArray();
+    }
+
+    private byte[] decryptVault(byte[] data) {
+      if (data == null) return null;
+      if (data.length < 20 || data[0] != 'P' || data[1] != 'M' || data[2] != 'V' || data[3] != '1') {
+        return data; /* legacy plaintext vault file */
+      }
+      if (sVaultKey == null) return null;
+      try {
+        byte[] iv = java.util.Arrays.copyOfRange(data, 4, 16);
+        byte[] ct = java.util.Arrays.copyOfRange(data, 16, data.length);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE, sVaultKey, new GCMParameterSpec(128, iv));
+        return c.doFinal(ct);
+      } catch (Exception e) {
+        return null;
+      }
     }
 
     private String safeName(String name) {
@@ -404,15 +581,28 @@ public class MainActivity extends BridgeActivity {
       } catch (Exception ignored) { /* skip this media type */ }
     }
 
+    private void encryptExisting() {
+      if (sVaultKey == null) return;
+      File[] files = vaultDir().listFiles();
+      if (files == null) return;
+      for (File f : files) {
+        try {
+          byte[] b = readAll(f);
+          if (b == null || b.length < 20) continue;
+          if (b[0] == 'P' && b[1] == 'M' && b[2] == 'V' && b[3] == '1') continue;
+          writeBytes(f, encryptVault(b));
+        } catch (Exception ignored) { /* retry next unlock */ }
+      }
+    }
+
     @JavascriptInterface
     public boolean hideFile(String ref, String name) {
+      if (sVaultKey == null) return false;
       byte[] bytes = readBytes(ref);
       if (bytes == null) return false;
       try {
         File out = new File(vaultDir(), safeName(name));
-        try (FileOutputStream fos = new FileOutputStream(out)) {
-          fos.write(bytes);
-        }
+        writeBytes(out, encryptVault(bytes));
         // remove the original so it disappears from the gallery / file manager
         try {
           if (ref != null && ref.startsWith("content://")) {
@@ -449,14 +639,14 @@ public class MainActivity extends BridgeActivity {
 
     @JavascriptInterface
     public String readHidden(String name) {
-      byte[] b = readBytes(new File(vaultDir(), safeName(name)).getAbsolutePath());
+      byte[] b = decryptVault(readAll(new File(vaultDir(), safeName(name))));
       return b == null ? null : Base64.encodeToString(b, Base64.NO_WRAP);
     }
 
     @JavascriptInterface
     public boolean unhide(String name) {
       File f = new File(vaultDir(), safeName(name));
-      byte[] b = readBytes(f.getAbsolutePath());
+      byte[] b = decryptVault(readAll(f));
       if (b == null) return false;
       boolean ok;
       try {

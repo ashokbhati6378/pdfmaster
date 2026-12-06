@@ -16,7 +16,6 @@ let vaultUnlocked = false;
 const TOOLS = [
   { id: 'scan', name: 'Smart Scan', group: 'Popular', run: T.scanTool },
   { id: 'idcard', name: 'Scan ID Card', group: 'Popular', run: T.idCardTool },
-  { id: 'vault', name: 'Private Vault', group: 'Popular', run: T.vaultTool },
   { id: 'import', name: 'Import PDF', group: 'Popular', run: T.importTool },
   { id: 'print', name: 'Print PDF', group: 'Popular', run: T.printTool },
   { id: 'merge', name: 'Merge PDF', group: 'Edit', run: T.mergeTool },
@@ -354,19 +353,19 @@ async function browseDeviceStorage() {
   showDeviceFiles(host);
 }
 
-/* ---------- private space: PIN + fingerprint ---------- */
+/* ---------- private space: PIN + fingerprint + AES-256 vault ---------- */
 async function sha256hex(s) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-function askPin(hasPin) {
+function askPin(hasPin, legacy) {
   return new Promise(resolve => {
     let done = false;
     const finish = ok => { if (!done) { done = true; resolve(ok); } };
     const host = window.PdfMasterHost;
     let bio = false;
-    try { bio = !!(hasPin && host && host.canBiometric && host.canBiometric()); } catch (_) { bio = false; }
+    try { bio = !!(hasPin && !legacy && host && host.canBiometric && host.canBiometric()); } catch (_) { bio = false; }
     const body = el('div', '', `
       <div class="field"><label>${hasPin ? 'Enter your PIN' : 'Create a PIN (4–6 digits)'}</label>
         <input id="vpin" type="password" inputmode="numeric" maxlength="6" placeholder="••••"
@@ -374,10 +373,14 @@ function askPin(hasPin) {
       ${hasPin ? '' : `<div class="field"><label>Confirm PIN</label>
         <input id="vpin2" type="password" inputmode="numeric" maxlength="6" placeholder="••••"
           autocomplete="off" style="letter-spacing:8px;font-size:20px"></div>`}
-      <p class="note" id="vpinErr" style="min-height:18px"></p>`);
+      <p class="note" id="vpinErr" style="min-height:18px"></p>
+      ${hasPin ? '' : '<p class="note">Hidden files are encrypted with AES-256 using this PIN. Agar PIN bhool gaye to files recover nahi hongi — kahin yaad rakhna.</p>'}`);
     const onBio = e => {
-      if (e.detail && e.detail.ok) { finish(true); m.close(); }
-      else toast('Fingerprint cancelled');
+      if (!(e.detail && e.detail.ok)) return toast('Fingerprint cancelled');
+      let ok = true;
+      try { if (host && host.unlockVaultWithBiometric) ok = host.unlockVaultWithBiometric(); } catch (_) { ok = false; }
+      if (ok) { finish(true); m.close(); }
+      else toast('Fingerprint unlock nahi hua — PIN try karo');
     };
     if (bio) window.addEventListener('pdfmaster-biometric', onBio);
     const m = modal({
@@ -392,17 +395,28 @@ function askPin(hasPin) {
           onClick: async b => {
             const v = $('#vpin', b).value.trim();
             if (!/^\d{4,6}$/.test(v)) { $('#vpinErr', b).textContent = 'PIN 4–6 digits ka hona chahiye'; return true; }
+            const nv = host && host.setupVault ? host : null;
             if (!hasPin) {
               const v2 = $('#vpin2', b).value.trim();
               if (v !== v2) { $('#vpinErr', b).textContent = 'Dono PIN match nahi kar rahe'; return true; }
-              const hash = await sha256hex(v);
-              localStorage.setItem('vaultPin', hash);
-              try { if (host && host.setPin) host.setPin(hash); } catch (_) { }
-              toast('Private PIN set');
+              if (nv) {
+                if (!nv.setupVault(v)) { $('#vpinErr', b).textContent = 'PIN save nahi hua — "All files" access check karo'; return true; }
+              } else {
+                localStorage.setItem('vaultPin', await sha256hex(v));
+              }
+              toast('Private PIN set · files are now encrypted');
               finish(true);
               return false;
             }
-            if (await sha256hex(v) === localStorage.getItem('vaultPin')) { finish(true); return false; }
+            if (nv && nv.unlockVault && nv.unlockVault(v)) { finish(true); return false; }
+            // one-time upgrade from the older SHA-256 PIN file
+            const legacyHash = legacy ? localStorage.getItem('vaultPin') : null;
+            if (legacyHash && await sha256hex(v) === legacyHash) {
+              try { if (nv) nv.setupVault(v); } catch (_) { }
+              toast('Vault upgraded to AES-256');
+              finish(true);
+              return false;
+            }
             $('#vpinErr', b).textContent = 'Galat PIN — dobara try karo';
             return true;
           },
@@ -415,12 +429,28 @@ function askPin(hasPin) {
 export async function ensureVaultUnlocked() {
   if (vaultUnlocked) return true;
   const host = window.PdfMasterHost;
-  let pinHash = localStorage.getItem('vaultPin');
-  if (!pinHash && host && host.getPin) {
-    try { pinHash = host.getPin(); } catch (_) { pinHash = null; }
-    if (pinHash) localStorage.setItem('vaultPin', pinHash);
-  }
-  const ok = await askPin(!!pinHash);
+  let hasPin = false, legacy = false;
+  try {
+    if (host && host.hasVaultPin) {
+      hasPin = !!host.hasVaultPin();
+      if (hasPin) {
+        try {
+          const g = host.getPin ? host.getPin() : null;
+          legacy = !!g && /^[0-9a-f]{64}$/i.test(g);
+          if (legacy) localStorage.setItem('vaultPin', g);
+        } catch (_) { /* ignore */ }
+      }
+    } else if (host && host.getPin) {
+      const g = host.getPin();
+      if (g) {
+        legacy = /^[0-9a-f]{64}$/i.test(g);
+        if (legacy) localStorage.setItem('vaultPin', g);
+        hasPin = true;
+      }
+    }
+  } catch (_) { /* browser preview */ }
+  if (!hasPin) hasPin = !!localStorage.getItem('vaultPin');
+  const ok = await askPin(hasPin, legacy);
   if (ok) vaultUnlocked = true;
   return ok;
 }
@@ -428,7 +458,15 @@ export async function ensureVaultUnlocked() {
 export async function openPrivateSpace() {
   const ok = await ensureVaultUnlocked();
   if (!ok) return;
-  openTool(TOOLS.find(t => t.id === 'vault'));
+  showView('tool');
+  $('#toolTitle').textContent = 'Private space';
+  const root = $('#toolRoot');
+  root.innerHTML = '';
+  try {
+    await T.vaultTool(root);
+  } catch (e) {
+    root.innerHTML = `<div class="empty" style="padding:30px 20px"><b>Could not open private space</b>${escapeHtml(e.message)}</div>`;
+  }
 }
 
 /* ---------- about ---------- */
@@ -514,7 +552,6 @@ function wire() {
 
   $('#btnOpenPdf').onclick = openFromDevice;
   $('#btnBrowse').onclick = browseDeviceStorage;
-  $('#btnPrivate').onclick = openPrivateSpace;
 
   // Swipe down on the More page to jump straight into the private space
   const aboutView = $('#view-about');
@@ -524,7 +561,7 @@ function wire() {
   }, { passive: true });
   aboutView.addEventListener('touchend', e => {
     const t = e.changedTouches[0];
-    const atTop = window.scrollY <= 6 && !document.getElementById('overlay').classList.contains('open');
+    const atTop = window.scrollY <= 6 && !document.getElementById('overlay').classList.contains('open') && !document.getElementById('readerSheet').classList.contains('open');
     if (pullY != null && t && t.clientY - pullY > 90 && atTop) openPrivateSpace();
     pullY = null;
   }, { passive: true });
@@ -594,6 +631,7 @@ function wire() {
   // vault lock request coming from the vault tool
   window.addEventListener('pdfmaster-lock', () => {
     vaultUnlocked = false;
+    try { if (window.PdfMasterHost && window.PdfMasterHost.lockVault) window.PdfMasterHost.lockVault(); } catch (_) { }
     toast('Private space locked');
     showView('about');
   });
@@ -611,4 +649,4 @@ async function boot() {
 boot();
 
 export { TOOLS, state };
-window.PDFMASTER = { saveToLibrary, openReader, TOOLS, showView, hydrateIcons, canBrowseDevice };
+window.PDFMASTER = { saveToLibrary, openReader, TOOLS, showView, hydrateIcons, canBrowseDevice, openPrivateSpace, ensureVaultUnlocked };
