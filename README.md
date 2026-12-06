@@ -27,6 +27,7 @@ mammoth, which are vendored in `www/vendor/` — no npm build step, no server.
 - **Doodle** freehand ink on any page
 - **Add text** with size and colour, tap to place
 - **Signature** — draw once, place anywhere, flattened into the PDF
+- **Lock** — real AES-256 password encryption (open + owner password)
 - **Unlock** — strips owner passwords and permission flags
 - Watermark, page numbers, metadata editor
 - Rotate, delete, reorder and extract pages
@@ -35,6 +36,13 @@ mammoth, which are vendored in `www/vendor/` — no npm build step, no server.
 - Image → PDF (multi-select, auto-fit to A4)
 - Text → PDF, DOCX → PDF (mammoth + typeset layout)
 - PDF → JPG (ZIP for multi-page), PDF → Text, PDF → Word (.docx)
+- PPTX → PDF (slide text layout) and PDF → PPTX (one slide image per page)
+
+### Design
+- Liquid Glass interface: frosted surfaces, floating bars, soft depth and fluid motion
+- Greeting home with glass search, recents, favourites, all files and a tools grid
+- Distraction-free reader: chrome hides while you scroll, floating page controls
+- Full dark and light themes, plus reduce-transparency and reduce-motion switches for low-end phones
 
 ### Capture
 - Smart Scan: camera capture, contrast enhancement, multi-page PDF
