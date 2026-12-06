@@ -919,14 +919,22 @@ async function annotateSetup(root, mode) {
       await drawPreview();
     },
   });
-  root.appendChild(el('div', 'field', `<label>Page</label><input id="pn" type="number" min="1" value="1">`));
-  const pn = () => $('#pn', root);
-  pn().onchange = () => { pageNo = Math.max(1, Math.min(+pn().value, doc ? doc.numPages : 1)); drawPreview(); };
+  const pnav = el('div', 'row');
+  pnav.style.cssText = 'align-items:center;gap:6px;margin:8px 0';
+  const pPrev = el('button', 'ghost', '‹');
+  const pLabel = el('b', '', 'Page 1');
+  const pNext = el('button', 'ghost', '›');
+  [pPrev, pLabel, pNext].forEach(n => { n.style.flex = '0 0 auto'; pnav.appendChild(n); });
+  pLabel.style.flex = '1';
+  pLabel.style.textAlign = 'center';
+  root.appendChild(pnav);
+  pPrev.onclick = () => { if (!doc) return; pageNo = Math.max(1, pageNo - 1); drawPreview(); };
+  pNext.onclick = () => { if (!doc) return; pageNo = Math.min(doc.numPages, pageNo + 1); drawPreview(); };
 
   async function drawPreview() {
     if (!doc) return;
     pageNo = Math.max(1, Math.min(pageNo, doc.numPages));
-    pn().value = pageNo;
+    pLabel.textContent = `Page ${pageNo} / ${doc.numPages}`;
     const vp = (await doc.getPage(pageNo)).getViewport({ scale: 1 });
     const targetW = Math.min(root.clientWidth || 340, 420);
     const s = targetW / vp.width;
@@ -1111,7 +1119,8 @@ async function nativeCamera(Cam) {
   } catch (_) { /* plugin may prompt on its own */ }
   try {
     const photo = await Cam.getPhoto({
-      quality: 85, resultType: 'dataUrl', source: 'CAMERA', direction: 'REAR', saveToGallery: false,
+      quality: 82, resultType: 'dataUrl', source: 'CAMERA', direction: 'REAR', saveToGallery: false,
+      width: 1700, height: 2200, correctOrientation: true,
     });
     const b64 = String(photo.dataUrl || '').split(',')[1];
     if (!b64) return null;
@@ -1205,13 +1214,45 @@ async function cameraSession(onShots) {
   };
 }
 
+/* Downscale + clean a capture so scanned pages are sharp and small. */
+async function scanCanvas(src) {
+  if (src instanceof HTMLCanvasElement) return src;
+  let bmp;
+  try {
+    bmp = await createImageBitmap(src);
+  } catch (_) {
+    bmp = await new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = rej;
+      im.src = URL.createObjectURL(src);
+    });
+  }
+  const max = 1700;
+  const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bmp.width * s));
+  c.height = Math.max(1, Math.round(bmp.height * s));
+  const ctx = c.getContext('2d');
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  const d = ctx.getImageData(0, 0, c.width, c.height);
+  const p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+    const v = Math.max(0, Math.min(255, (g - 128) * 1.18 + 148));
+    p[i] = p[i + 1] = p[i + 2] = v;
+  }
+  ctx.putImageData(d, 0, 0);
+  try { if (bmp.close) bmp.close(); } catch (_) { }
+  return c;
+}
+
 async function imagesToPdfBytes(items) {
   const doc = await PDFDocument.create();
   for (const it of items) {
-    let bytes, isPng = false;
-    if (it instanceof HTMLCanvasElement) bytes = b64ToBytes(canvasToJpeg(it, 0.82));
-    else { bytes = await fileBytes(it); isPng = /png$/i.test(it.type); }
-    const img = isPng ? await doc.embedPng(bytes) : await doc.embedJpg(bytes).catch(async () => doc.embedPng(bytes));
+    const canvas = it instanceof HTMLCanvasElement ? it : await scanCanvas(it);
+    const bytes = b64ToBytes(canvasToJpeg(canvas, 0.82));
+    const img = await doc.embedJpg(bytes);
     const page = doc.addPage(A4);
     const { width, height } = page.getSize();
     const m = 18;
@@ -1225,20 +1266,39 @@ async function imagesToPdfBytes(items) {
 }
 
 export async function scanTool(root) {
-  root.appendChild(el('p', 'note', 'Smart Scan captures pages with the camera, enhances contrast and builds a multi-page PDF — all on device. Nothing is uploaded.'));
-  const list = el('div', 'picklist');
+  root.appendChild(el('p', 'note', 'Smart Scan captures pages with the camera, cleans them up (sharp black & white) and builds a multi-page PDF — all on device. Nothing is uploaded.'));
+  const grid = el('div', 'scan-grid');
+  const status = el('p', 'note', '0 pages captured');
   const shots = [];
-  root.appendChild(list);
-  const addShot = shot => {
-    shots.push(shot);
-    const row = el('div', 'pi', `<span>📄</span><b>Page ${shots.length}</b><button>✕</button>`);
-    row.querySelector('button').onclick = () => { shots.splice(shots.indexOf(shot), 1); row.remove(); };
-    list.appendChild(row);
+  const render = () => {
+    grid.innerHTML = '';
+    shots.forEach((c, i) => {
+      const box = el('div');
+      box.style.cssText = 'position:relative';
+      const im = el('img');
+      im.src = c.toDataURL('image/jpeg', 0.5);
+      im.style.cssText = 'width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:10px;border:1px solid var(--stroke)';
+      const x = el('button', 'mini-btn', '✕');
+      x.style.cssText = 'position:absolute;top:4px;right:4px';
+      x.onclick = () => { shots.splice(i, 1); render(); };
+      box.append(im, x);
+      grid.appendChild(box);
+    });
+    status.textContent = `${shots.length} page${shots.length === 1 ? '' : 's'} captured`;
   };
-  toolbarBtn(root, 'Scan with camera', () => cameraSession(items => (items || []).forEach(addShot)), 'ghost');
+  const addShot = async src => {
+    busy(true, 'Cleaning page…');
+    try { shots.push(await scanCanvas(src)); } catch (e) { toast('Could not read that image'); }
+    busy(false);
+    render();
+  };
+  root.append(grid, status);
+  toolbarBtn(root, 'Scan with camera', () => cameraSession(async items => {
+    for (const it of items || []) await addShot(it);
+  }), 'ghost');
   toolbarBtn(root, 'Import photos', async () => {
     const fs = await pickFile('image/*', true);
-    (Array.isArray(fs) ? fs : fs ? [fs] : []).forEach(addShot);
+    for (const f of (Array.isArray(fs) ? fs : fs ? [fs] : [])) await addShot(f);
   }, 'ghost');
   toolbarBtn(root, 'Create scanned PDF', async () => {
     if (!shots.length) return toast('Capture at least one page');
@@ -1426,15 +1486,334 @@ export async function vaultTool(root) {
   refreshHidden();
 }
 
-/* ================= EDITOR ENTRY (from reader) ================= */
+/* ================= EDIT PDF ================= */
+function hexRgb(hex) {
+  const h = String(hex || '#1f2937').replace('#', '');
+  return rgb(parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255);
+}
+
+function fileToDataUrl(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result));
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+
+export async function editTool(root, ctx) {
+  const source = ctx && ctx.bytes ? ctx : null;
+  let bytes = source ? new Uint8Array(source.bytes) : null;
+  let name = source ? source.name : 'document.pdf';
+  let jsDoc = null, pageNo = 1, tool = 'text';
+  let signData = null, imageData = null, penStroke = null, lastSwipe = 0;
+  const anns = [];
+
+  root.innerHTML = '';
+  const intro = el('p', 'note', source
+    ? `Editing “${escapeHtml(name)}”. “Save a copy” creates a new file — your original stays untouched.`
+    : 'Pick a PDF, then add text, signature, images, highlights or freehand notes. “Save a copy” keeps the original untouched.');
+  root.appendChild(intro);
+
+  if (!bytes) {
+    pickCard(root, {
+      onChange: async f => {
+        if (!f[0]) return;
+        bytes = new Uint8Array(await fileBytes(f[0]));
+        name = f[0].name || 'document.pdf';
+        intro.textContent = `Editing “${name}”. “Save a copy” creates a new file.`;
+        await load();
+      },
+    });
+  }
+
+  const chips = el('div', 'chips');
+  const TOOLSET = [['text', 'Text'], ['sign', 'Signature'], ['image', 'Image'], ['highlight', 'Highlight'], ['pen', 'Pen']];
+  const chipEls = TOOLSET.map(([id, label]) => {
+    const b = el('button', 'chip' + (id === tool ? ' active' : ''), label);
+    b.onclick = () => { tool = id; chipEls.forEach(x => x.classList.toggle('active', x === b)); renderControls(); draw(); };
+    chips.appendChild(b);
+    return b;
+  });
+  root.appendChild(chips);
+
+  const nav = el('div', 'row');
+  nav.style.cssText = 'align-items:center;gap:6px;margin:10px 0';
+  const prev = el('button', 'ghost', '‹');
+  const next = el('button', 'ghost', '›');
+  const pageLabel = el('b', '', 'Page 1');
+  pageLabel.style.cssText = 'flex:1;text-align:center';
+  const rot = el('button', 'ghost', '⟳');
+  const del = el('button', 'ghost', '🗑');
+  const undo = el('button', 'ghost', '↶');
+  [prev, pageLabel, next, rot, del, undo].forEach(n => { n.style.flex = '0 0 auto'; nav.appendChild(n); });
+  pageLabel.style.flex = '1';
+  root.appendChild(nav);
+
+  const stage = el('div');
+  stage.style.cssText = 'position:relative;margin:6px 0 12px;border-radius:12px;overflow:hidden;background:#fff;min-height:120px';
+  root.appendChild(stage);
+
+  const controls = el('div');
+  root.appendChild(controls);
+
+  const saveBtn = el('button', 'primary', 'Save a copy');
+  saveBtn.style.marginTop = '12px';
+  root.appendChild(saveBtn);
+
+  prev.onclick = () => { if (!jsDoc) return; pageNo = Math.max(1, pageNo - 1); draw(); };
+  next.onclick = () => { if (!jsDoc) return; pageNo = Math.min(jsDoc.numPages, pageNo + 1); draw(); };
+  rot.onclick = () => mutate(doc => {
+    const p = doc.getPage(pageNo - 1);
+    p.setRotation(degrees((p.getRotation().angle + 90) % 360));
+  });
+  del.onclick = () => {
+    if (!jsDoc || jsDoc.numPages < 2) return toast('A PDF needs at least one page');
+    mutate(doc => doc.removePage(pageNo - 1));
+  };
+  undo.onclick = () => { if (!anns.length) return toast('Nothing to undo'); anns.pop(); draw(); };
+
+  async function load() {
+    if (!bytes) return;
+    jsDoc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+    pageNo = Math.max(1, Math.min(pageNo, jsDoc.numPages));
+    await draw();
+  }
+
+  async function mutate(fn) {
+    if (!bytes) return toast('Pick a PDF first');
+    busy(true, 'Working…');
+    try {
+      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      fn(doc);
+      bytes = new Uint8Array(await doc.save());
+      if (anns.length) { anns.length = 0; toast('Annotations cleared after page change'); }
+      await load();
+    } catch (e) { toast(e.message || String(e)); }
+    busy(false);
+  }
+
+  async function draw() {
+    if (!jsDoc) return;
+    const vp = (await jsDoc.getPage(pageNo)).getViewport({ scale: 1 });
+    const targetW = Math.min(stage.clientWidth || root.clientWidth || 340, 520);
+    const c = await renderPageCanvas(jsDoc, pageNo, targetW / vp.width);
+    c.style.cssText = 'width:100%;display:block';
+    stage.innerHTML = '';
+    stage.appendChild(c);
+    pageLabel.textContent = `Page ${pageNo} / ${jsDoc.numPages}`;
+
+    const layer = el('div');
+    layer.style.cssText = 'position:absolute;inset:0';
+    stage.appendChild(layer);
+
+    anns.filter(a => a.page === pageNo).forEach(a => {
+      if (a.type === 'text') {
+        const d = el('div', '', escapeHtml(a.text).replace(/\n/g, '<br>'));
+        d.style.cssText = `position:absolute;left:${a.x * 100}%;top:${a.y * 100}%;transform:translate(0,-50%);font:${a.size}px/1.2 system-ui,sans-serif;color:${a.color};white-space:nowrap;pointer-events:none`;
+        layer.appendChild(d);
+      } else if (a.type === 'highlight') {
+        const d = el('div');
+        d.style.cssText = `position:absolute;left:${a.x * 100}%;top:${a.y * 100}%;width:${a.w * 100}%;height:${a.h * 100}%;transform:translate(-50%,-50%);background:${a.color};opacity:.38;pointer-events:none`;
+        layer.appendChild(d);
+      } else if (a.type === 'image') {
+        const im = el('img');
+        im.src = a.dataUrl;
+        im.style.cssText = `position:absolute;left:${a.x * 100}%;top:${a.y * 100}%;width:${a.w * 100}%;transform:translate(-50%,-50%);pointer-events:none`;
+        layer.appendChild(im);
+      }
+    });
+
+    const pen = document.createElement('canvas');
+    pen.width = c.width; pen.height = c.height;
+    pen.style.cssText = `position:absolute;inset:0;width:100%;height:100%;touch-action:none;pointer-events:${tool === 'pen' ? 'auto' : 'none'}`;
+    stage.appendChild(pen);
+
+    function drawPen() {
+      const g = pen.getContext('2d');
+      g.clearRect(0, 0, pen.width, pen.height);
+      anns.filter(a => a.page === pageNo && a.type === 'pen').forEach(a => {
+        g.beginPath();
+        g.lineWidth = Math.max(1, a.width * (pen.width / vp.width));
+        g.strokeStyle = a.color; g.lineCap = 'round'; g.lineJoin = 'round';
+        a.points.forEach((p, i) => { const X = p.x * pen.width, Y = p.y * pen.height; i ? g.lineTo(X, Y) : g.moveTo(X, Y); });
+        g.stroke();
+      });
+    }
+    drawPen();
+
+    stage.onclick = e => {
+      if (tool === 'pen') return;
+      if (Date.now() - lastSwipe < 450) return;
+      const r = c.getBoundingClientRect();
+      const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      const y = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+      if (tool === 'text') {
+        const text = ($('#etext', controls)?.value || '').trim();
+        if (!text) return toast('Type the text first');
+        anns.push({ page: pageNo, type: 'text', x, y, text, size: +($('#esize', controls)?.value || 18), color: $('#ecolor', controls)?.value || '#1f2937' });
+      } else if (tool === 'highlight') {
+        anns.push({ page: pageNo, type: 'highlight', x, y, w: (+($('#ew', controls)?.value || 40)) / 100, h: (+($('#eh', controls)?.value || 6)) / 100, color: $('#ecolor', controls)?.value || '#fde047' });
+      } else if (tool === 'image') {
+        if (!imageData) return toast('Pick an image first');
+        anns.push({ page: pageNo, type: 'image', x, y, w: (+($('#ew', controls)?.value || 30)) / 100, dataUrl: imageData });
+      } else if (tool === 'sign') {
+        if (!signData) return toast('Draw your signature first');
+        anns.push({ page: pageNo, type: 'image', x, y, w: (+($('#ew', controls)?.value || 28)) / 100, dataUrl: signData });
+      }
+      draw();
+    };
+
+    // swipe / drag left-right on the page to change pages (pen has its own drawing layer)
+    if (tool !== 'pen') {
+      let sx = null, sy = null;
+      stage.onpointerdown = e => {
+        sx = e.clientX; sy = e.clientY;
+        try { stage.setPointerCapture(e.pointerId); } catch (_) { }
+      };
+      stage.onpointerup = e => {
+        if (sx == null) return;
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        sx = sy = null;
+        if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+        lastSwipe = Date.now();
+        if (dx < 0) {
+          if (pageNo < jsDoc.numPages) { pageNo++; draw(); } else toast('Last page');
+        } else if (pageNo > 1) { pageNo--; draw(); } else toast('First page');
+      };
+      stage.onpointercancel = () => { sx = sy = null; };
+    } else {
+      stage.onpointerdown = null;
+      stage.onpointerup = null;
+      stage.onpointercancel = null;
+    }
+
+    let active = false;
+    const pt = e => {
+      const r = pen.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+        y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+      };
+    };
+    pen.onpointerdown = e => {
+      if (tool !== 'pen') return;
+      active = true;
+      try { pen.setPointerCapture(e.pointerId); } catch (_) { }
+      penStroke = { page: pageNo, type: 'pen', color: $('#ecolor', controls)?.value || '#2563eb', width: +($('#ew', controls)?.value || 2.5), points: [pt(e)] };
+      anns.push(penStroke);
+      drawPen();
+    };
+    pen.onpointermove = e => { if (!active || !penStroke) return; penStroke.points.push(pt(e)); drawPen(); };
+    pen.onpointerup = pen.onpointercancel = () => { active = false; penStroke = null; };
+  }
+
+  function renderControls() {
+    controls.innerHTML = '';
+    const field = (id, label, type, val, attrs = '') => {
+      const f = el('div', 'field', `<label>${label}</label><input id="${id}" type="${type}" value="${val}" ${attrs}>`);
+      controls.appendChild(f);
+    };
+    if (tool === 'text') {
+      field('etext', 'Text', 'text', '', 'placeholder="Type here"');
+      field('esize', 'Size', 'number', '18', 'min="6" max="90"');
+      field('ecolor', 'Colour', 'color', '#1f2937');
+    } else if (tool === 'highlight') {
+      field('ecolor', 'Colour', 'color', '#fde047');
+      field('ew', 'Width %', 'number', '40', 'min="5" max="95"');
+      field('eh', 'Height %', 'number', '6', 'min="2" max="25"');
+    } else if (tool === 'pen') {
+      field('ecolor', 'Pen colour', 'color', '#2563eb');
+      field('ew', 'Pen width', 'number', '2.5', 'min="0.5" max="10" step="0.5"');
+      controls.appendChild(el('p', 'note', 'Draw directly on the page with your finger.'));
+    } else if (tool === 'image') {
+      field('ew', 'Width %', 'number', '30', 'min="5" max="90"');
+      const b = el('button', 'ghost', 'Choose image');
+      b.onclick = async () => {
+        const f = await pickFile('image/*');
+        if (!f) return;
+        imageData = await fileToDataUrl(f);
+        renderControls();
+      };
+      controls.appendChild(b);
+      if (imageData) {
+        const im = el('img');
+        im.src = imageData;
+        im.style.cssText = 'width:90px;border-radius:8px;margin-top:8px;display:block';
+        controls.appendChild(im);
+      }
+    } else if (tool === 'sign') {
+      field('ew', 'Width %', 'number', '28', 'min="5" max="60"');
+      const pad = document.createElement('canvas');
+      pad.width = 600; pad.height = 220;
+      pad.style.cssText = 'width:100%;background:#fff;border:1px solid var(--stroke);border-radius:10px;touch-action:none;margin-top:8px';
+      controls.appendChild(pad);
+      const g = pad.getContext('2d');
+      g.lineWidth = 3; g.lineCap = g.lineJoin = 'round'; g.strokeStyle = '#111827';
+      let drawing = false;
+      const pos = e => {
+        const r = pad.getBoundingClientRect();
+        return { x: (e.clientX - r.left) / r.width * pad.width, y: (e.clientY - r.top) / r.height * pad.height };
+      };
+      pad.onpointerdown = e => { drawing = true; try { pad.setPointerCapture(e.pointerId); } catch (_) { } const p = pos(e); g.beginPath(); g.moveTo(p.x, p.y); };
+      pad.onpointermove = e => { if (!drawing) return; const p = pos(e); g.lineTo(p.x, p.y); g.stroke(); };
+      pad.onpointerup = pad.onpointercancel = () => { drawing = false; signData = pad.toDataURL('image/png'); };
+      const clr = el('button', 'link', 'Clear signature');
+      clr.onclick = () => { g.clearRect(0, 0, pad.width, pad.height); signData = null; };
+      controls.appendChild(clr);
+    }
+  }
+
+  saveBtn.onclick = async () => {
+    if (!bytes) return toast('Pick a PDF first');
+    busy(true, 'Saving…');
+    try {
+      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const font = await doc.embedFont(StandardFonts.Helvetica);
+      for (const a of anns) {
+        const page = doc.getPage(a.page - 1);
+        const { width, height } = page.getSize();
+        const px = a.x * width, py = height - a.y * height;
+        if (a.type === 'text') {
+          const size = a.size || 18;
+          String(a.text).split('\n').forEach((ln, i) => {
+            page.drawText(ln, { x: px, y: py - size * (0.85 + i * 1.25), size, font, color: hexRgb(a.color) });
+          });
+        } else if (a.type === 'image') {
+          const b = b64ToBytes(String(a.dataUrl).split(',')[1]);
+          const img = /^data:image\/png/i.test(a.dataUrl) ? await doc.embedPng(b) : await doc.embedJpg(b);
+          const w = a.w * width, h = w * (img.height / img.width);
+          page.drawImage(img, { x: px - w / 2, y: py - h / 2, width: w, height: h });
+        } else if (a.type === 'highlight') {
+          const w = a.w * width, h = a.h * height;
+          page.drawRectangle({ x: px - w / 2, y: py - h / 2, width: w, height: h, color: hexRgb(a.color), opacity: 0.38 });
+        } else if (a.type === 'pen' && a.points.length > 1) {
+          for (let i = 1; i < a.points.length; i++) {
+            const p0 = a.points[i - 1], p1 = a.points[i];
+            page.drawLine({
+              start: { x: p0.x * width, y: height - p0.y * height },
+              end: { x: p1.x * width, y: height - p1.y * height },
+              thickness: a.width || 2, color: hexRgb(a.color), lineCap: 1,
+            });
+          }
+        }
+      }
+      const out = await doc.save();
+      busy(false);
+      await finishPdf(out, name.replace(/\.pdf$/i, '') + '-edited.pdf');
+    } catch (e) {
+      busy(false);
+      toast(e.message || String(e));
+    }
+  };
+
+  renderControls();
+  if (bytes) await load();
+}
+
 export async function runEditor(rec) {
   const { showView } = await import('./app.js');
   showView('tool');
-  document.getElementById('toolTitle').textContent = 'Annotate';
-  const root = document.getElementById('toolRoot');
-  root.innerHTML = '';
-  window.__pendingFile = new File([rec.bytes], rec.name, { type: 'application/pdf' });
-  root.appendChild(el('p', 'note', `Editing “${rec.name}”. Saving creates a new copy — the original is untouched. Use the back arrow for other tools.`));
-  await addTextTool(root);
-  void sleep;
+  document.getElementById('toolTitle').textContent = 'Edit PDF';
+  await editTool(document.getElementById('toolRoot'), rec);
 }

@@ -19,6 +19,7 @@ const TOOLS = [
   { id: 'import', name: 'Import PDF', group: 'Popular', run: T.importTool },
   { id: 'print', name: 'Print PDF', group: 'Popular', run: T.printTool },
   { id: 'merge', name: 'Merge PDF', group: 'Edit', run: T.mergeTool },
+  { id: 'edit', name: 'Edit PDF', group: 'Edit', run: T.editTool },
   { id: 'compress', name: 'Compress', group: 'Edit', run: T.compressTool },
   { id: 'doodle', name: 'Doodle', group: 'Edit', run: T.doodleTool },
   { id: 'addtext', name: 'Add Text', group: 'Edit', run: T.addTextTool },
@@ -43,7 +44,7 @@ const TOOLS = [
   { id: 'extract', name: 'Extract Pages', group: 'Organize', run: T.extractTool },
 ];
 const TONES = { Popular: 'blue', Edit: 'violet', Convert: 'cyan', Organize: 'amber' };
-const QUICK = ['scan', 'merge', 'compress', 'sign', 'img2pdf', 'pdf2jpg', 'split', 'watermark'];
+const QUICK = ['scan', 'edit', 'merge', 'compress', 'sign', 'img2pdf', 'pdf2jpg', 'split'];
 
 /* ---------- icons ---------- */
 const ic = (name, size = 22) => icon(name, size);
