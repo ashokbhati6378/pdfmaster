@@ -14,7 +14,7 @@ let vaultUnlocked = false;
 
 /* ---------- catalogue ---------- */
 const TOOLS = [
-  { id: 'scan', name: 'Smart Scan', group: 'Popular', run: T.scanTool },
+  { id: 'scan', name: 'Document Scan', group: 'Popular', run: T.scanTool },
   { id: 'idcard', name: 'Scan ID Card', group: 'Popular', run: T.idCardTool },
   { id: 'import', name: 'Import PDF', group: 'Popular', run: T.importTool },
   { id: 'print', name: 'Print PDF', group: 'Popular', run: T.printTool },

@@ -5,6 +5,7 @@ import {
   canvasToJpeg, canvasToPng, b64ToBytes, parseRange, kb, baseName, sleep, escapeHtml,
 } from './core.js';
 import { icon } from './icons.js';
+import { scannerTool } from './scanner.js';
 
 /* ---------------- shared ui ---------------- */
 function pickCard(root, { accept = 'application/pdf', multiple = false, hint = 'Choose a PDF from this device', onChange } = {}) {
@@ -1119,8 +1120,8 @@ async function nativeCamera(Cam) {
   } catch (_) { /* plugin may prompt on its own */ }
   try {
     const photo = await Cam.getPhoto({
-      quality: 82, resultType: 'dataUrl', source: 'CAMERA', direction: 'REAR', saveToGallery: false,
-      width: 1700, height: 2200, correctOrientation: true,
+      quality: 90, resultType: 'dataUrl', source: 'CAMERA', direction: 'REAR', saveToGallery: false,
+      width: 2200, height: 3000, correctOrientation: true,
     });
     const b64 = String(photo.dataUrl || '').split(',')[1];
     if (!b64) return null;
@@ -1193,18 +1194,10 @@ async function cameraSession(onShots) {
     return;
   }
   $('#shot', body).onclick = () => {
+    // raw colour frame — scanning filters run in the scanner review step
     const c = document.createElement('canvas');
     c.width = video.videoWidth; c.height = video.videoHeight;
-    const ctx = c.getContext('2d');
-    ctx.drawImage(video, 0, 0);
-    // enhance: grayscale + contrast
-    const d = ctx.getImageData(0, 0, c.width, c.height);
-    for (let i = 0; i < d.data.length; i += 4) {
-      const g = 0.299 * d.data[i] + 0.587 * d.data[i + 1] + 0.114 * d.data[i + 2];
-      const v = Math.max(0, Math.min(255, (g - 128) * 1.25 + 140));
-      d.data[i] = d.data[i + 1] = d.data[i + 2] = v;
-    }
-    ctx.putImageData(d, 0, 0);
+    c.getContext('2d').drawImage(video, 0, 0);
     shots.push(c);
     $('#scanCount', body).textContent = `${shots.length} page${shots.length > 1 ? 's' : ''} captured`;
   };
@@ -1215,99 +1208,10 @@ async function cameraSession(onShots) {
 }
 
 /* Downscale + clean a capture so scanned pages are sharp and small. */
-async function scanCanvas(src) {
-  if (src instanceof HTMLCanvasElement) return src;
-  let bmp;
-  try {
-    bmp = await createImageBitmap(src);
-  } catch (_) {
-    bmp = await new Promise((res, rej) => {
-      const im = new Image();
-      im.onload = () => res(im);
-      im.onerror = rej;
-      im.src = URL.createObjectURL(src);
-    });
-  }
-  const max = 1700;
-  const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(bmp.width * s));
-  c.height = Math.max(1, Math.round(bmp.height * s));
-  const ctx = c.getContext('2d');
-  ctx.drawImage(bmp, 0, 0, c.width, c.height);
-  const d = ctx.getImageData(0, 0, c.width, c.height);
-  const p = d.data;
-  for (let i = 0; i < p.length; i += 4) {
-    const g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
-    const v = Math.max(0, Math.min(255, (g - 128) * 1.18 + 148));
-    p[i] = p[i + 1] = p[i + 2] = v;
-  }
-  ctx.putImageData(d, 0, 0);
-  try { if (bmp.close) bmp.close(); } catch (_) { }
-  return c;
-}
-
-async function imagesToPdfBytes(items) {
-  const doc = await PDFDocument.create();
-  for (const it of items) {
-    const canvas = it instanceof HTMLCanvasElement ? it : await scanCanvas(it);
-    const bytes = b64ToBytes(canvasToJpeg(canvas, 0.82));
-    const img = await doc.embedJpg(bytes);
-    const page = doc.addPage(A4);
-    const { width, height } = page.getSize();
-    const m = 18;
-    const s = Math.min((width - m * 2) / img.width, (height - m * 2) / img.height);
-    page.drawImage(img, {
-      x: (width - img.width * s) / 2, y: (height - img.height * s) / 2,
-      width: img.width * s, height: img.height * s,
-    });
-  }
-  return await doc.save();
-}
-
 export async function scanTool(root) {
-  root.appendChild(el('p', 'note', 'Smart Scan captures pages with the camera, cleans them up (sharp black & white) and builds a multi-page PDF — all on device. Nothing is uploaded.'));
-  const grid = el('div', 'scan-grid');
-  const status = el('p', 'note', '0 pages captured');
-  const shots = [];
-  const render = () => {
-    grid.innerHTML = '';
-    shots.forEach((c, i) => {
-      const box = el('div');
-      box.style.cssText = 'position:relative';
-      const im = el('img');
-      im.src = c.toDataURL('image/jpeg', 0.5);
-      im.style.cssText = 'width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:10px;border:1px solid var(--stroke)';
-      const x = el('button', 'mini-btn', '✕');
-      x.style.cssText = 'position:absolute;top:4px;right:4px';
-      x.onclick = () => { shots.splice(i, 1); render(); };
-      box.append(im, x);
-      grid.appendChild(box);
-    });
-    status.textContent = `${shots.length} page${shots.length === 1 ? '' : 's'} captured`;
-  };
-  const addShot = async src => {
-    busy(true, 'Cleaning page…');
-    try { shots.push(await scanCanvas(src)); } catch (e) { toast('Could not read that image'); }
-    busy(false);
-    render();
-  };
-  root.append(grid, status);
-  toolbarBtn(root, 'Scan with camera', () => cameraSession(async items => {
-    for (const it of items || []) await addShot(it);
-  }), 'ghost');
-  toolbarBtn(root, 'Import photos', async () => {
-    const fs = await pickFile('image/*', true);
-    for (const f of (Array.isArray(fs) ? fs : fs ? [fs] : [])) await addShot(f);
-  }, 'ghost');
-  toolbarBtn(root, 'Create scanned PDF', async () => {
-    if (!shots.length) return toast('Capture at least one page');
-    busy(true, 'Building PDF…');
-    try {
-      const bytes = await imagesToPdfBytes(shots);
-      busy(false);
-      await finishPdf(bytes, `scan-${new Date().toISOString().slice(0, 10)}.pdf`);
-    } catch (e) { busy(false); toast(e.message); }
+  await scannerTool(root, {
+    capture: () => new Promise(res => cameraSession(shots => res(shots || []))),
+    finish: (bytes, name) => finishPdf(bytes, name),
   });
 }
 
