@@ -1304,11 +1304,17 @@ export async function vaultTool(root) {
     root.appendChild(el('p', 'note', 'Private Vault works inside the Android app. Open PDF Master on your phone to hide photos and videos.'));
     return;
   }
+  const { ensureVaultUnlocked } = await import('./app.js');
+  if (!(await ensureVaultUnlocked())) {
+    root.appendChild(el('p', 'note', 'Private space is locked. Unlock it to see hidden items.'));
+    return;
+  }
   if (!host.hasAllFiles || !host.hasAllFiles()) {
     root.appendChild(el('p', 'note', 'Allow “All files” access so the vault can move photos and videos out of your gallery. Everything stays on this phone.'));
     toolbarBtn(root, 'Allow file access', () => host.requestAllFiles());
     return;
   }
+  toolbarBtn(root, 'Lock private space', () => window.dispatchEvent(new Event('pdfmaster-lock')), 'ghost');
   root.appendChild(el('p', 'note', 'Hide photos and videos from your gallery. They move into PDF Master’s private storage — only this screen can see them. Large files (30–40 MB) are handled on the device.'));
 
   const hiddenList = el('div', 'file-list');

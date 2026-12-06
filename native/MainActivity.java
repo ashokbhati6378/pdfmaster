@@ -19,12 +19,15 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
 import com.getcapacitor.BridgeActivity;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.Executor;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -403,6 +406,62 @@ public class MainActivity extends BridgeActivity {
     @JavascriptInterface
     public boolean deleteHidden(String name) {
       return new File(vaultDir(), safeName(name)).delete();
+    }
+
+    /* ---- biometric unlock ---- */
+
+    @JavascriptInterface
+    public boolean canBiometric() {
+      try {
+        return BiometricManager.from(MainActivity.this)
+            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+            == BiometricManager.BIOMETRIC_SUCCESS;
+      } catch (Exception e) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface
+    public void promptBiometric() {
+      runOnUiThread(new Runnable() {
+        public void run() {
+          try {
+            Executor exec = new Executor() {
+              public void execute(Runnable r) {
+                runOnUiThread(r);
+              }
+            };
+            BiometricPrompt prompt = new BiometricPrompt(MainActivity.this, exec,
+                new BiometricPrompt.AuthenticationCallback() {
+                  @Override
+                  public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                    fireBiometric(true);
+                  }
+
+                  @Override
+                  public void onAuthenticationError(int code, CharSequence message) {
+                    fireBiometric(false);
+                  }
+                });
+            prompt.authenticate(new BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock private space")
+                .setSubtitle("Confirm it's you")
+                .setNegativeButtonText("Use PIN")
+                .build());
+          } catch (Exception e) {
+            fireBiometric(false);
+          }
+        }
+      });
+    }
+
+    private void fireBiometric(final boolean ok) {
+      final String js = "window.dispatchEvent(new CustomEvent('pdfmaster-biometric',{detail:{ok:" + ok + "}}))";
+      getBridge().getWebView().post(new Runnable() {
+        public void run() {
+          getBridge().getWebView().evaluateJavascript(js, null);
+        }
+      });
     }
 
     @JavascriptInterface

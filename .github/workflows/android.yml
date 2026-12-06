@@ -60,6 +60,7 @@ jobs:
       - name: Add permissions, PDF-viewer intent and native bridges
         run: |
           python3 native/patch_manifest.py android/app/src/main/AndroidManifest.xml
+          python3 native/patch_gradle.py android/app/build.gradle
           cp native/MainActivity.java android/app/src/main/java/com/ashokbhati/pdfmaster/MainActivity.java
 
       - name: Verify web entrypoint

@@ -10,6 +10,7 @@ import * as T from './tools.js';
 const state = {
   view: 'home', back: [], q: '', libQ: '', libFilter: 'all', libSort: 'newest', files: [],
 };
+let vaultUnlocked = false;
 
 /* ---------- catalogue ---------- */
 const TOOLS = [
@@ -353,6 +354,76 @@ async function browseDeviceStorage() {
   showDeviceFiles(host);
 }
 
+/* ---------- private space: PIN + fingerprint ---------- */
+async function sha256hex(s) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function askPin(hasPin) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = ok => { if (!done) { done = true; resolve(ok); } };
+    const host = window.PdfMasterHost;
+    let bio = false;
+    try { bio = !!(hasPin && host && host.canBiometric && host.canBiometric()); } catch (_) { bio = false; }
+    const body = el('div', '', `
+      <div class="field"><label>${hasPin ? 'Enter your PIN' : 'Create a PIN (4–6 digits)'}</label>
+        <input id="vpin" type="password" inputmode="numeric" maxlength="6" placeholder="••••"
+          autocomplete="off" style="letter-spacing:8px;font-size:20px"></div>
+      ${hasPin ? '' : `<div class="field"><label>Confirm PIN</label>
+        <input id="vpin2" type="password" inputmode="numeric" maxlength="6" placeholder="••••"
+          autocomplete="off" style="letter-spacing:8px;font-size:20px"></div>`}
+      <p class="note" id="vpinErr" style="min-height:18px"></p>`);
+    const onBio = e => {
+      if (e.detail && e.detail.ok) { finish(true); m.close(); }
+      else toast('Fingerprint cancelled');
+    };
+    if (bio) window.addEventListener('pdfmaster-biometric', onBio);
+    const m = modal({
+      title: hasPin ? 'Unlock private space' : 'Set a private PIN',
+      body,
+      onClose: () => { window.removeEventListener('pdfmaster-biometric', onBio); finish(false); },
+      actions: [
+        ...(bio ? [{ label: 'Fingerprint', onClick: () => { try { host.promptBiometric(); } catch (_) { } return true; } }] : []),
+        { label: 'Cancel' },
+        {
+          label: hasPin ? 'Unlock' : 'Save PIN', primary: true,
+          onClick: async b => {
+            const v = $('#vpin', b).value.trim();
+            if (!/^\d{4,6}$/.test(v)) { $('#vpinErr', b).textContent = 'PIN 4–6 digits ka hona chahiye'; return true; }
+            if (!hasPin) {
+              const v2 = $('#vpin2', b).value.trim();
+              if (v !== v2) { $('#vpinErr', b).textContent = 'Dono PIN match nahi kar rahe'; return true; }
+              localStorage.setItem('vaultPin', await sha256hex(v));
+              toast('Private PIN set');
+              finish(true);
+              return false;
+            }
+            if (await sha256hex(v) === localStorage.getItem('vaultPin')) { finish(true); return false; }
+            $('#vpinErr', b).textContent = 'Galat PIN — dobara try karo';
+            return true;
+          },
+        },
+      ],
+    });
+  });
+}
+
+export async function ensureVaultUnlocked() {
+  if (vaultUnlocked) return true;
+  const hasPin = !!localStorage.getItem('vaultPin');
+  const ok = await askPin(hasPin);
+  if (ok) vaultUnlocked = true;
+  return ok;
+}
+
+export async function openPrivateSpace() {
+  const ok = await ensureVaultUnlocked();
+  if (!ok) return;
+  openTool(TOOLS.find(t => t.id === 'vault'));
+}
+
 /* ---------- about ---------- */
 async function renderAbout() {
   const list = await allFiles().catch(() => []);
@@ -436,6 +507,20 @@ function wire() {
 
   $('#btnOpenPdf').onclick = openFromDevice;
   $('#btnBrowse').onclick = browseDeviceStorage;
+  $('#btnPrivate').onclick = openPrivateSpace;
+
+  // Swipe down on the More page to jump straight into the private space
+  const aboutView = $('#view-about');
+  let pullY = null;
+  aboutView.addEventListener('touchstart', e => {
+    pullY = e.touches[0] ? e.touches[0].clientY : null;
+  }, { passive: true });
+  aboutView.addEventListener('touchend', e => {
+    const t = e.changedTouches[0];
+    const atTop = window.scrollY <= 6 && !document.getElementById('overlay').classList.contains('open');
+    if (pullY != null && t && t.clientY - pullY > 90 && atTop) openPrivateSpace();
+    pullY = null;
+  }, { passive: true });
   $('#btnQuickScan').onclick = () => openTool(TOOLS.find(t => t.id === 'scan'));
   $('#btnQuickMerge').onclick = () => openTool(TOOLS.find(t => t.id === 'merge'));
   $('#btnToolsScan').onclick = () => openTool(TOOLS.find(t => t.id === 'scan'));
@@ -498,6 +583,13 @@ function wire() {
   };
   window.addEventListener('pdfmaster-intent', takeHostIntent);
   setTimeout(takeHostIntent, 450);
+
+  // vault lock request coming from the vault tool
+  window.addEventListener('pdfmaster-lock', () => {
+    vaultUnlocked = false;
+    toast('Private space locked');
+    showView('about');
+  });
 }
 
 async function boot() {
