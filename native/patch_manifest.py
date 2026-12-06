@@ -25,6 +25,7 @@ def main(path):
         ('android.permission.READ_MEDIA_VISUAL_USER_SELECTED', None),
         ('android.permission.READ_EXTERNAL_STORAGE', '32'),
         ('android.permission.WRITE_EXTERNAL_STORAGE', '29'),
+        ('android.permission.MANAGE_EXTERNAL_STORAGE', None),
     ]
     existing = {p.get(a('name')) for p in root.findall('uses-permission')}
     idx = list(root).index(app)

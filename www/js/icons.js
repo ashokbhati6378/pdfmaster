@@ -24,6 +24,8 @@ const P = {
   lock: '<rect x="4.6" y="10.4" width="14.8" height="9.6" rx="3"/><path d="M8.2 10.4V8a3.8 3.8 0 0 1 7.6 0v2.4"/><path d="M12 14.2v2"/>',
   unlock: '<rect x="4.6" y="10.4" width="14.8" height="9.6" rx="3"/><path d="M8.2 10.4V8a3.8 3.8 0 0 1 7.2-1.6"/><path d="M12 14.2v2"/>',
   image: '<rect x="3.8" y="5" width="16.4" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m5.5 17 4.3-4.2 3.4 3.2 2.4-2.3 3 3.1"/>',
+  video: '<rect x="3.4" y="6.2" width="12.4" height="11.6" rx="2.6"/><path d="m15.8 12 4.4-2.8v5.6L15.8 12Z"/>',
+  eyeOff: '<path d="m4 4 16 16"/><path d="M10.6 6.5A9.9 9.9 0 0 1 12 6.4c4.6 0 8 5.6 8 5.6a15 15 0 0 1-3.1 3.5"/><path d="M6.4 9A15.6 15.6 0 0 0 4 12s3.4 5.6 8 5.6a8.7 8.7 0 0 0 3-.5"/><path d="M9.9 10a3 3 0 0 0 4.1 4.2"/>',
   doc: '<path d="M6 4.6h7l5 5V19a1.6 1.6 0 0 1-1.6 1.6H6A1.6 1.6 0 0 1 4.4 19V6.2A1.6 1.6 0 0 1 6 4.6Z"/><path d="M13 4.6v5h5"/>',
   jpg: '<rect x="3.8" y="5" width="16.4" height="14" rx="3"/><path d="M5.6 16.6 9.9 12l3.3 3.1 2.2-2.1 3 3"/>',
   word: '<path d="M6 4.6h7l5 5V19a1.6 1.6 0 0 1-1.6 1.6H6A1.6 1.6 0 0 1 4.4 19V6.2A1.6 1.6 0 0 1 6 4.6Z"/><path d="m8 12.4 1.2 4.2 1.4-3 1.4 3L13.2 12.4"/>',
@@ -66,6 +68,7 @@ const TOOL_ICONS = {
   pdf2text: 'txt', ppt2pdf: 'slides', pdf2ppt: 'slides',
   split: 'split', rotate: 'rotate', delpages: 'trash', reorder: 'reorder',
   pagenum: 'hash', watermark: 'droplet', extract: 'extract',
+  vault: 'shield',
 };
 export const toolIcon = id => TOOL_ICONS[id] || 'doc';
 export function hydrateIcons(root = document) {

@@ -1,6 +1,6 @@
 /* app.js — shell, navigation, library, home, tools catalogue */
 import {
-  $, $$, el, toast, pickFile, fileBytes, kb, escapeHtml, canBrowseDevice, b64ToBytes,
+  $, $$, el, toast, busy, modal, sheet, pickFile, fileBytes, kb, escapeHtml, canBrowseDevice, b64ToBytes,
 } from './core.js';
 import { icon, toolIcon, hydrateIcons } from './icons.js';
 import { allFiles, delFile, clearFiles, putFile, getFile, updateFile } from './db.js';
@@ -15,6 +15,7 @@ const state = {
 const TOOLS = [
   { id: 'scan', name: 'Smart Scan', group: 'Popular', run: T.scanTool },
   { id: 'idcard', name: 'Scan ID Card', group: 'Popular', run: T.idCardTool },
+  { id: 'vault', name: 'Private Vault', group: 'Popular', run: T.vaultTool },
   { id: 'import', name: 'Import PDF', group: 'Popular', run: T.importTool },
   { id: 'print', name: 'Print PDF', group: 'Popular', run: T.printTool },
   { id: 'merge', name: 'Merge PDF', group: 'Edit', run: T.mergeTool },
@@ -292,6 +293,66 @@ async function openFromDevice() {
   if (files.length === 1) openReader(last); else { renderHome(); showView('files'); }
 }
 
+/* ---------- phone storage browser (needs "All files" access) ---------- */
+function folderOf(p) {
+  const parts = String(p || '').replace(/^file:\/\//, '').split('/').filter(Boolean);
+  return parts.length > 1 ? parts[parts.length - 2] : 'Phone storage';
+}
+
+function showDeviceFiles(host) {
+  busy(true, 'Finding PDFs…');
+  let items = [];
+  try { items = JSON.parse(host.listPdfs() || '[]'); } catch (_) { }
+  busy(false);
+  const body = el('div');
+  body.appendChild(el('p', 'note', items.length
+    ? `${items.length} PDF${items.length === 1 ? '' : 's'} on this phone. Tap to open — the original stays where it is.`
+    : 'No PDFs found. Use the system picker to open one from another app.'));
+  const list = el('div', 'file-list');
+  items.slice(0, 300).forEach(it => {
+    const row = el('div', 'file-row', `
+      <span class="fr-thumb">${ic('doc', 18)}</span>
+      <div class="fr-body"><b>${escapeHtml(it.n)}</b><small>${fmtSize(it.s || 0)} · ${escapeHtml(folderOf(it.p))}</small></div>
+      <span class="chev">${ic('chevron', 17)}</span>`);
+    row.tabIndex = 0;
+    row.onclick = async () => {
+      busy(true, 'Opening…');
+      const data = it.p ? host.readFile(it.p) : (it.u && host.readUri ? host.readUri(it.u) : null);
+      if (!data) { busy(false); return toast('Could not read that file'); }
+      const rec = await saveToLibrary(it.n || 'document.pdf', b64ToBytes(data));
+      busy(false);
+      s.close();
+      toast('Opened ' + rec.name);
+      openReader(rec);
+    };
+    list.appendChild(row);
+  });
+  body.appendChild(list);
+  const s = sheet('Phone files', body);
+  s.body.style.padding = '0 16px 22px';
+  const alt = el('button', 'link', 'Use the system file picker instead');
+  alt.style.cssText = 'display:block;margin:14px auto 0';
+  alt.onclick = () => { s.close(); openFromDevice(); };
+  body.appendChild(alt);
+}
+
+async function browseDeviceStorage() {
+  const host = window.PdfMasterHost;
+  if (!host || !host.listPdfs) return openFromDevice();
+  if (!host.hasAllFiles || !host.hasAllFiles()) {
+    modal({
+      title: 'Allow file access',
+      body: '<p class="note">PDF Master needs “All files” access to list the PDFs already on your phone — Downloads, Documents, WhatsApp folders and SD card. Nothing leaves your device.</p>',
+      actions: [
+        { label: 'Not now' },
+        { label: 'Allow access', primary: true, onClick: () => { host.requestAllFiles(); return true; } },
+      ],
+    });
+    return;
+  }
+  showDeviceFiles(host);
+}
+
 /* ---------- about ---------- */
 async function renderAbout() {
   const list = await allFiles().catch(() => []);
@@ -374,7 +435,7 @@ function wire() {
   };
 
   $('#btnOpenPdf').onclick = openFromDevice;
-  $('#btnBrowse').onclick = openFromDevice;
+  $('#btnBrowse').onclick = browseDeviceStorage;
   $('#btnQuickScan').onclick = () => openTool(TOOLS.find(t => t.id === 'scan'));
   $('#btnQuickMerge').onclick = () => openTool(TOOLS.find(t => t.id === 'merge'));
   $('#btnToolsScan').onclick = () => openTool(TOOLS.find(t => t.id === 'scan'));

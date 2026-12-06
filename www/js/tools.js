@@ -2,7 +2,7 @@
 import {
   $, el, toast, busy, modal, sheet, pickFile, fileBytes, saveBytes, saveBlob,
   PDFDocument, StandardFonts, rgb, degrees, pdfjs, renderPageCanvas,
-  canvasToJpeg, canvasToPng, b64ToBytes, parseRange, kb, baseName, sleep,
+  canvasToJpeg, canvasToPng, b64ToBytes, parseRange, kb, baseName, sleep, escapeHtml,
 } from './core.js';
 import { icon } from './icons.js';
 
@@ -1295,6 +1295,129 @@ export async function idCardTool(root) {
       await finishPdf(await doc.save(), 'id-card.pdf');
     } catch (e) { busy(false); toast(e.message); }
   });
+}
+
+/* ================= PRIVATE VAULT ================= */
+export async function vaultTool(root) {
+  const host = window.PdfMasterHost;
+  if (!host || !host.listHidden) {
+    root.appendChild(el('p', 'note', 'Private Vault works inside the Android app. Open PDF Master on your phone to hide photos and videos.'));
+    return;
+  }
+  if (!host.hasAllFiles || !host.hasAllFiles()) {
+    root.appendChild(el('p', 'note', 'Allow “All files” access so the vault can move photos and videos out of your gallery. Everything stays on this phone.'));
+    toolbarBtn(root, 'Allow file access', () => host.requestAllFiles());
+    return;
+  }
+  root.appendChild(el('p', 'note', 'Hide photos and videos from your gallery. They move into PDF Master’s private storage — only this screen can see them. Large files (30–40 MB) are handled on the device.'));
+
+  const hiddenList = el('div', 'file-list');
+  const mediaList = el('div', 'file-list');
+
+  const refreshHidden = () => {
+    let items = [];
+    try { items = JSON.parse(host.listHidden() || '[]'); } catch (_) { }
+    hiddenList.innerHTML = '';
+    if (!items.length) {
+      hiddenList.appendChild(el('div', 'empty', `<span>${icon('shield', 24)}</span><b>Nothing hidden yet</b>Hidden photos and videos will appear here.`));
+      return;
+    }
+    items.forEach(it => {
+      const kind = it.t === 'video' ? 'video' : it.t === 'image' ? 'image' : 'doc';
+      const row = el('div', 'file-row', `
+        <span class="fr-thumb">${icon(kind, 18)}</span>
+        <div class="fr-body"><b>${escapeHtml(it.n)}</b><small>${kb(it.s || 0)} · hidden</small></div>
+        <div class="row-actions">
+          <button class="mini-btn" data-unhide title="Restore">${icon('download', 16)}</button>
+          <button class="mini-btn" data-del title="Delete">${icon('trash', 16)}</button>
+        </div>`);
+      row.querySelector('[data-unhide]').onclick = e => {
+        e.stopPropagation();
+        if (host.unhide(it.n)) { toast('Restored to Downloads/PDF Master'); refreshHidden(); }
+        else toast('Could not restore that file');
+      };
+      row.querySelector('[data-del]').onclick = e => {
+        e.stopPropagation();
+        modal({
+          title: 'Delete forever?',
+          body: `<p class="note">“${escapeHtml(it.n)}” will be permanently deleted from the vault.</p>`,
+          actions: [
+            { label: 'Cancel' },
+            { label: 'Delete', primary: true, onClick: () => { host.deleteHidden(it.n); refreshHidden(); } },
+          ],
+        });
+      };
+      if (it.t === 'image') {
+        row.onclick = () => {
+          const data = host.readHidden(it.n);
+          if (!data) return toast('Could not open that image');
+          modal({
+            title: it.n,
+            body: `<img src="data:image/jpeg;base64,${data}" style="width:100%;border-radius:14px;display:block" alt="">`,
+            actions: [{ label: 'Close', primary: true }],
+          });
+        };
+      }
+      hiddenList.appendChild(row);
+    });
+  };
+
+  const showMedia = () => {
+    busy(true, 'Scanning gallery…');
+    let items = [];
+    try { items = JSON.parse(host.listMedia() || '[]'); } catch (_) { }
+    busy(false);
+    mediaList.innerHTML = '';
+    if (!items.length) {
+      mediaList.appendChild(el('div', 'empty', `<span>${icon('image', 24)}</span><b>No photos or videos found</b>`));
+      return;
+    }
+    items.slice(0, 400).forEach(it => {
+      const row = el('div', 'file-row', `
+        <span class="fr-thumb">${icon(it.t === 'video' ? 'video' : 'image', 18)}</span>
+        <div class="fr-body"><b>${escapeHtml(it.n)}</b><small>${kb(it.s || 0)}</small></div>
+        <button class="mini-btn" data-hide title="Hide">${icon('eyeOff', 17)}</button>`);
+      row.querySelector('[data-hide]').onclick = e => {
+        e.stopPropagation();
+        modal({
+          title: 'Hide this ' + (it.t === 'video' ? 'video' : 'photo') + '?',
+          body: `<p class="note">“${escapeHtml(it.n)}” will be moved out of your gallery into the private vault. You can restore it any time.</p>`,
+          actions: [
+            { label: 'Cancel' },
+            {
+              label: 'Hide', primary: true, onClick: () => {
+                const ok = host.hideFile(it.p || it.u, it.n);
+                if (ok) { toast('Hidden from gallery'); showMedia(); }
+                else toast('Could not hide that file');
+              },
+            },
+          ],
+        });
+      };
+      mediaList.appendChild(row);
+    });
+  };
+
+  const tabs = el('div', 'chips');
+  const tabHidden = el('button', 'chip active', 'Hidden items');
+  const tabGallery = el('button', 'chip', 'Hide from gallery');
+  tabs.append(tabHidden, tabGallery);
+  const panelHidden = el('div');
+  panelHidden.appendChild(hiddenList);
+  const panelGallery = el('div', 'hidden');
+  panelGallery.appendChild(mediaList);
+  tabHidden.onclick = () => {
+    tabHidden.classList.add('active'); tabGallery.classList.remove('active');
+    panelHidden.classList.remove('hidden'); panelGallery.classList.add('hidden');
+    refreshHidden();
+  };
+  tabGallery.onclick = () => {
+    tabGallery.classList.add('active'); tabHidden.classList.remove('active');
+    panelGallery.classList.remove('hidden'); panelHidden.classList.add('hidden');
+    showMedia();
+  };
+  root.append(tabs, panelHidden, panelGallery);
+  refreshHidden();
 }
 
 /* ================= EDITOR ENTRY (from reader) ================= */

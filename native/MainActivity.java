@@ -1,7 +1,11 @@
 package com.ashokbhati.pdfmaster;
 
+import android.Manifest;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -12,6 +16,7 @@ import android.print.PrintDocumentAdapter;
 import android.print.PrintDocumentInfo;
 import android.print.PrintManager;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import com.getcapacitor.BridgeActivity;
@@ -20,6 +25,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Adds three native capabilities the WebView cannot provide on its own:
@@ -83,6 +90,319 @@ public class MainActivity extends BridgeActivity {
       String s = pendingData;
       pendingData = null;
       return s;
+    }
+
+    /* ---- phone storage access ---- */
+
+    @JavascriptInterface
+    public boolean hasAllFiles() {
+      if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+      return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+          == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @JavascriptInterface
+    public void requestAllFiles() {
+      runOnUiThread(new Runnable() {
+        public void run() {
+          if (Build.VERSION.SDK_INT >= 30) {
+            try {
+              Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+              i.setData(Uri.parse("package:" + getPackageName()));
+              startActivity(i);
+            } catch (Exception e) {
+              try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+              } catch (Exception ignored) { /* no settings screen */ }
+            }
+          } else {
+            requestPermissions(new String[]{
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, 4411);
+          }
+        }
+      });
+    }
+
+    @JavascriptInterface
+    public String listPdfs() {
+      JSONArray arr = new JSONArray();
+      java.util.HashSet<String> seen = new java.util.HashSet<>();
+      try {
+        Uri uri = MediaStore.Files.getContentUri("external");
+        String[] proj = {
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DATA,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.DATE_MODIFIED
+        };
+        String sel = "(" + MediaStore.Files.FileColumns.MIME_TYPE + "=? OR "
+            + MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?)";
+        String[] args = { "application/pdf", "%.pdf" };
+        try (Cursor c = getContentResolver().query(uri, proj, sel, args,
+            MediaStore.Files.FileColumns.DATE_MODIFIED + " DESC")) {
+          if (c != null) {
+            while (c.moveToNext() && arr.length() < 500) {
+              String path = c.getString(1);
+              String name = c.getString(2);
+              long size = c.getLong(3);
+              String key = path != null ? path : ("id:" + c.getLong(0));
+              if (!seen.add(key)) continue;
+              JSONObject o = new JSONObject();
+              o.put("n", name == null ? "document.pdf" : name);
+              o.put("s", size);
+              if (path != null) o.put("p", path);
+              o.put("u", ContentUris.withAppendedId(uri, c.getLong(0)).toString());
+              arr.put(o);
+            }
+          }
+        }
+      } catch (Exception ignored) { /* fall back to a file walk below */ }
+      if (arr.length() == 0) walk(Environment.getExternalStorageDirectory(), arr, seen, 0);
+      return arr.toString();
+    }
+
+    private void walk(File dir, JSONArray arr, java.util.HashSet<String> seen, int depth) {
+      if (dir == null || depth > 4 || arr.length() >= 500) return;
+      File[] kids = dir.listFiles();
+      if (kids == null) return;
+      for (File f : kids) {
+        if (arr.length() >= 500) return;
+        String n = f.getName();
+        if (f.isDirectory()) {
+          if (n.startsWith(".") || n.equals("Android") || n.equals("obb")) continue;
+          walk(f, arr, seen, depth + 1);
+        } else if (n.toLowerCase().endsWith(".pdf") && seen.add(f.getAbsolutePath())) {
+          try {
+            JSONObject o = new JSONObject();
+            o.put("n", n);
+            o.put("s", f.length());
+            o.put("p", f.getAbsolutePath());
+            arr.put(o);
+          } catch (Exception ignored) { /* skip */ }
+        }
+      }
+    }
+
+    @JavascriptInterface
+    public String readFile(String path) {
+      try {
+        File f = new File(path);
+        if (!f.exists() || f.length() > 100L * 1024 * 1024) return null;
+        byte[] b = new byte[(int) f.length()];
+        try (InputStream in = new java.io.FileInputStream(f)) {
+          int off = 0, n;
+          while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n;
+        }
+        return Base64.encodeToString(b, Base64.NO_WRAP);
+      } catch (Exception e) {
+        return null;
+      }
+    }
+
+    @JavascriptInterface
+    public String readUri(String uriStr) {
+      try (InputStream in = getContentResolver().openInputStream(Uri.parse(uriStr));
+           ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+        if (in == null) return null;
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        if (out.size() > 100 * 1024 * 1024) return null;
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+      } catch (Exception e) {
+        return null;
+      }
+    }
+
+    /* ---- private vault: hide photos & videos ---- */
+
+    private byte[] readBytes(String ref) {
+      try {
+        if (ref == null) return null;
+        if (ref.startsWith("content://")) {
+          try (InputStream in = getContentResolver().openInputStream(Uri.parse(ref));
+               ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            if (in == null) return null;
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            return out.toByteArray();
+          }
+        }
+        File f = new File(ref);
+        if (!f.exists()) return null;
+        byte[] b = new byte[(int) f.length()];
+        try (InputStream in = new java.io.FileInputStream(f)) {
+          int off = 0, n;
+          while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n;
+        }
+        return b;
+      } catch (Exception e) {
+        return null;
+      }
+    }
+
+    private File vaultDir() {
+      File dir = new File(getFilesDir(), "vault");
+      if (!dir.exists()) dir.mkdirs();
+      return dir;
+    }
+
+    private String safeName(String name) {
+      String n = name == null ? "file" : name.replaceAll("[\\\\/:*?\"<>|]+", "-");
+      return n.length() > 0 ? n : "file";
+    }
+
+    private String extOf(String name) {
+      int i = name == null ? -1 : name.lastIndexOf('.');
+      return i >= 0 ? name.substring(i + 1).toLowerCase() : "";
+    }
+
+    private boolean isImage(String e) {
+      return e.matches("jpg|jpeg|png|webp|gif|bmp|heic|heif");
+    }
+
+    private boolean isVideo(String e) {
+      return e.matches("mp4|mkv|mov|3gp|webm|avi|m4v");
+    }
+
+    private String mimeOf(String name) {
+      String e = extOf(name);
+      if (e.equals("jpg") || e.equals("jpeg")) return "image/jpeg";
+      if (e.equals("png")) return "image/png";
+      if (e.equals("webp")) return "image/webp";
+      if (e.equals("gif")) return "image/gif";
+      if (e.equals("mp4")) return "video/mp4";
+      if (e.equals("mkv")) return "video/x-matroska";
+      if (e.equals("pdf")) return "application/pdf";
+      return "application/octet-stream";
+    }
+
+    @JavascriptInterface
+    public String listMedia() {
+      JSONArray arr = new JSONArray();
+      addMedia(arr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true);
+      addMedia(arr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, false);
+      return arr.toString();
+    }
+
+    private void addMedia(JSONArray arr, Uri uri, boolean image) {
+      String[] proj = {
+          MediaStore.MediaColumns._ID,
+          MediaStore.MediaColumns.DATA,
+          MediaStore.MediaColumns.DISPLAY_NAME,
+          MediaStore.MediaColumns.SIZE,
+          MediaStore.MediaColumns.DATE_ADDED
+      };
+      try (Cursor c = getContentResolver().query(uri, proj, null, null,
+          MediaStore.MediaColumns.DATE_ADDED + " DESC")) {
+        if (c == null) return;
+        while (c.moveToNext() && arr.length() < 400) {
+          String path = c.getString(1);
+          String name = c.getString(2);
+          JSONObject o = new JSONObject();
+          o.put("n", name == null ? (image ? "image" : "video") : name);
+          o.put("s", c.getLong(3));
+          o.put("t", image ? "image" : "video");
+          if (path != null) o.put("p", path);
+          o.put("u", ContentUris.withAppendedId(uri, c.getLong(0)).toString());
+          arr.put(o);
+        }
+      } catch (Exception ignored) { /* skip this media type */ }
+    }
+
+    @JavascriptInterface
+    public boolean hideFile(String ref, String name) {
+      byte[] bytes = readBytes(ref);
+      if (bytes == null) return false;
+      try {
+        File out = new File(vaultDir(), safeName(name));
+        try (FileOutputStream fos = new FileOutputStream(out)) {
+          fos.write(bytes);
+        }
+        // remove the original so it disappears from the gallery / file manager
+        try {
+          if (ref != null && ref.startsWith("content://")) {
+            getContentResolver().delete(Uri.parse(ref), null, null);
+          } else if (ref != null) {
+            new File(ref).delete();
+          }
+        } catch (Exception ignored) { /* keep the vault copy */ }
+        return true;
+      } catch (Exception e) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface
+    public String listHidden() {
+      JSONArray arr = new JSONArray();
+      File[] files = vaultDir().listFiles();
+      if (files == null) return arr.toString();
+      java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+      for (File f : files) {
+        if (arr.length() >= 500) break;
+        try {
+          JSONObject o = new JSONObject();
+          String ext = extOf(f.getName());
+          o.put("n", f.getName());
+          o.put("s", f.length());
+          o.put("t", isVideo(ext) ? "video" : isImage(ext) ? "image" : "file");
+          arr.put(o);
+        } catch (Exception ignored) { /* skip */ }
+      }
+      return arr.toString();
+    }
+
+    @JavascriptInterface
+    public String readHidden(String name) {
+      byte[] b = readBytes(new File(vaultDir(), safeName(name)).getAbsolutePath());
+      return b == null ? null : Base64.encodeToString(b, Base64.NO_WRAP);
+    }
+
+    @JavascriptInterface
+    public boolean unhide(String name) {
+      File f = new File(vaultDir(), safeName(name));
+      byte[] b = readBytes(f.getAbsolutePath());
+      if (b == null) return false;
+      boolean ok;
+      try {
+        if (Build.VERSION.SDK_INT >= 29) {
+          ContentValues cv = new ContentValues();
+          cv.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
+          cv.put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(f.getName()));
+          cv.put(MediaStore.MediaColumns.RELATIVE_PATH,
+              Environment.DIRECTORY_DOWNLOADS + "/PDF Master");
+          Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+          if (uri == null) return false;
+          try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+            if (out == null) return false;
+            out.write(b);
+          }
+          ok = true;
+        } else {
+          File dir = new File(
+              Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+              "PDF Master");
+          if (!dir.exists() && !dir.mkdirs()) return false;
+          try (FileOutputStream out = new FileOutputStream(new File(dir, f.getName()))) {
+            out.write(b);
+          }
+          ok = true;
+        }
+      } catch (Exception e) {
+        ok = false;
+      }
+      if (ok) f.delete();
+      return ok;
+    }
+
+    @JavascriptInterface
+    public boolean deleteHidden(String name) {
+      return new File(vaultDir(), safeName(name)).delete();
     }
 
     @JavascriptInterface
