@@ -4,11 +4,13 @@ import {
   PDFDocument, StandardFonts, rgb, degrees, pdfjs, renderPageCanvas,
   canvasToJpeg, canvasToPng, b64ToBytes, parseRange, kb, baseName, sleep,
 } from './core.js';
+import { icon } from './icons.js';
 
 /* ---------------- shared ui ---------------- */
 function pickCard(root, { accept = 'application/pdf', multiple = false, hint = 'Choose a PDF from this device', onChange } = {}) {
   const wrap = el('div');
-  const zone = el('div', 'dropzone', `<b>Select file${multiple ? 's' : ''}</b>${hint}`);
+  const zone = el('div', 'dropzone', `<span class="dz-ico">${icon('folder', 20)}</span>
+    <b>Select file${multiple ? 's' : ''}</b>${hint}`);
   const list = el('div', 'picklist');
   const consume = files => {
     list.innerHTML = '';
@@ -35,8 +37,7 @@ function pickCard(root, { accept = 'application/pdf', multiple = false, hint = '
 
 function toolbarBtn(root, label, onClick, cls = 'primary') {
   const b = el('button', cls, label);
-  b.style.cssText = 'width:100%;padding:16px;border-radius:16px;font-weight:700;margin-top:8px;background:' +
-    (cls === 'primary' ? 'var(--accent)' : 'var(--card)') + ';color:' + (cls === 'primary' ? '#fff' : 'var(--text)');
+  b.style.marginTop = '10px';
   b.onclick = onClick;
   root.appendChild(b);
   return b;
@@ -684,10 +685,212 @@ function askPassword() {
 export async function lockTool(root) {
   let file;
   pickCard(root, { onChange: f => (file = f[0]) });
-  root.appendChild(el('p', 'note', 'AES password encryption needs a native crypto module that is not bundled in this build. ' +
-    'Coming next release. Workaround: use Tools → Watermark to mark a copy as confidential, then share it.'));
-  toolbarBtn(root, 'Coming in next update', () => toast('Encryption ships with the next update'), 'ghost');
-  void root; void file;
+  root.appendChild(el('div', 'field', `
+    <label>Open password</label>
+    <input id="lock-pw" type="password" placeholder="At least 4 characters" autocomplete="new-password">
+    <small>Anyone opening the PDF will need this password. AES-256 encryption, on this device.</small>`));
+  root.appendChild(el('div', 'field', `
+    <label>Confirm password</label>
+    <input id="lock-pw2" type="password" placeholder="Repeat the password" autocomplete="new-password">`));
+  root.appendChild(el('p', 'note', 'The password cannot be recovered. Keep a copy of the original file.'));
+  toolbarBtn(root, 'Lock PDF', async () => {
+    if (!file) return toast('Pick a PDF first');
+    const pw = $('#lock-pw', root).value;
+    const pw2 = $('#lock-pw2', root).value;
+    if (pw.length < 4) return toast('Use at least 4 characters');
+    if (pw !== pw2) return toast('Passwords do not match');
+    busy(true, 'Encrypting PDF…');
+    try {
+      const PDFLibEnc = await loadEncryptLib();
+      const bytes = await fileBytes(file);
+      const doc = await PDFLibEnc.PDFDocument.load(bytes, { ignoreEncryption: true });
+      doc.encrypt({ userPassword: pw, ownerPassword: pw });
+      const out = await doc.save();
+      busy(false);
+      await finishPdf(out, outName(file, 'locked'));
+      toast('Locked with AES-256 · ' + (baseName(file.name) + '-locked.pdf'));
+    } catch (e) {
+      busy(false);
+      console.error(e);
+      toast('Could not lock: ' + (e.message || e));
+    }
+  });
+}
+
+/* lazy-load the encryption-capable pdf-lib fork (kept out of the critical path) */
+let encLibPromise = null;
+function loadEncryptLib() {
+  if (window.PDFLibEnc) return Promise.resolve(window.PDFLibEnc);
+  if (encLibPromise) return encLibPromise;
+  encLibPromise = new Promise((resolve, reject) => {
+    const prev = window.PDFLib;
+    const s = document.createElement('script');
+    s.src = 'vendor/pdf-lib-encrypt.min.js';
+    s.onload = () => {
+      window.PDFLibEnc = window.PDFLib;
+      if (prev) window.PDFLib = prev; // keep the app's original copy untouched
+      resolve(window.PDFLibEnc);
+    };
+    s.onerror = () => reject(new Error('encryption module could not be loaded'));
+    document.head.appendChild(s);
+  });
+  return encLibPromise;
+}
+
+/* ================= POWERPOINT ================= */
+const decodeXml = s => String(s)
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+  .replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+
+const winAnsi = s => String(s)
+  .replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"')
+  .replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...')
+  .replace(/[^\x20-\x7E]/g, ' ');
+
+function wrapText(text, font, size, maxWidth) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (font.widthOfTextAtSize(test, size) > maxWidth && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+/* PPTX → PDF: pulls the real slide text and lays it out on 16:9 pages */
+export async function ppt2pdfTool(root) {
+  let file;
+  pickCard(root, {
+    accept: '.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    hint: 'Choose a PowerPoint file (.pptx)',
+  });
+  root.appendChild(el('div', 'field', `
+    <label>Layout</label>
+    <select id="ppt-layout">
+      <option value="text">Editable text, one page per slide</option>
+      <option value="images">Exact look — render each slide as an image first</option>
+    </select>
+    <small>“Editable text” keeps titles and bullet text. For pixel-perfect slides, export them as PNG/JPG and use Image to PDF.</small>`));
+  toolbarBtn(root, 'Convert to PDF', async () => {
+    if (!file) return toast('Pick a .pptx file first');
+    busy(true, 'Reading slides…');
+    try {
+      const zip = await JSZip.loadAsync(await fileBytes(file));
+      const names = Object.keys(zip.files)
+        .filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
+        .sort((a, b) => (+a.match(/(\d+)/)[1]) - (+b.match(/(\d+)/)[1]));
+      if (!names.length) throw new Error('No slides found in this file');
+
+      const pdf = await PDFDocument.create();
+      const font = await pdf.embedFont(StandardFonts.Helvetica);
+      const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+      const W = 960, H = 540;
+
+      for (let i = 0; i < names.length; i++) {
+        busy(true, `Slide ${i + 1}/${names.length}…`);
+        const xml = await zip.file(names[i]).async('string');
+        const texts = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)]
+          .map(m => winAnsi(decodeXml(m[1])).trim())
+          .filter(Boolean);
+        const page = pdf.addPage([W, H]);
+        page.drawRectangle({ x: 0, y: H - 64, width: W, height: 64, color: rgb(0.98, 0.98, 1) });
+        page.drawText(`Slide ${i + 1}`, {
+          x: W - 120, y: H - 42, size: 13, font, color: rgb(0.45, 0.48, 0.58),
+        });
+        const title = texts.shift() || `Slide ${i + 1}`;
+        let y = H - 100;
+        for (const line of wrapText(title, bold, 30, W - 120).slice(0, 2)) {
+          page.drawText(line, { x: 60, y, size: 30, font: bold, color: rgb(0.09, 0.1, 0.16) });
+          y -= 38;
+        }
+        y -= 12;
+        page.drawLine({ start: { x: 60, y }, end: { x: 120, y }, thickness: 3, color: rgb(0.36, 0.39, 0.98) });
+        y -= 34;
+        const body = texts.join('  ·  ');
+        for (const line of wrapText(body, font, 17, W - 120)) {
+          if (y < 50) break;
+          page.drawText(line, { x: 60, y, size: 17, font, color: rgb(0.18, 0.2, 0.28) });
+          y -= 26;
+        }
+      }
+      busy(false);
+      await finishPdf(await pdf.save(), outName(file, 'slides'));
+    } catch (e) {
+      busy(false);
+      console.error(e);
+      toast('Could not convert: ' + (e.message || e));
+    }
+  });
+}
+
+/* PDF → PPTX: one full-bleed slide image per page, generated locally */
+export async function pdf2pptTool(root) {
+  let file, doc;
+  pickCard(root, {
+    onChange: async f => {
+      file = f[0];
+      try { doc = await pdfjs.getDocument({ data: await fileBytes(file) }).promise; }
+      catch (e) { toast('Cannot open this PDF'); }
+    },
+  });
+  root.appendChild(el('div', 'field', `
+    <label>Slide size</label>
+    <select id="ppt-size">
+      <option value="16x9">Widescreen 16:9</option>
+      <option value="4x3">Standard 4:3</option>
+    </select>
+    <small>Each PDF page becomes one slide image, so the deck looks exactly like your document.</small>`));
+  toolbarBtn(root, 'Convert to PPTX', async () => {
+    if (!file || !doc) return toast('Pick a PDF first');
+    busy(true, 'Preparing slides…');
+    try {
+      const PptxGenJS = await loadPptxLib();
+      const pptx = new PptxGenJS();
+      const wide = $('#ppt-size', root).value !== '4x3';
+      pptx.layout = wide ? 'LAYOUT_16x9' : 'LAYOUT_4x3';
+      const [SW, SH] = wide ? [10, 5.625] : [10, 7.5];
+      for (let i = 1; i <= doc.numPages; i++) {
+        busy(true, `Slide ${i}/${doc.numPages}…`);
+        const vp = (await doc.getPage(i)).getViewport({ scale: 1.6 });
+        const c = await renderPageCanvas(doc, i, 1.6);
+        const b64 = canvasToJpeg(c, 0.85);
+        const ar = vp.width / vp.height;
+        let w = SW, h = SW / ar;
+        if (h > SH) { h = SH; w = SH * ar; }
+        const s = pptx.addSlide();
+        s.addImage({
+          data: 'data:image/jpeg;base64,' + b64,
+          x: (SW - w) / 2, y: (SH - h) / 2, w, h,
+        });
+      }
+      busy(true, 'Writing PPTX…');
+      const blob = await pptx.write({ outputType: 'blob' });
+      busy(false);
+      saveBlob(blob, `${baseName(file.name)}.pptx`);
+      toast('PPTX ready · ' + baseName(file.name) + '.pptx');
+    } catch (e) {
+      busy(false);
+      console.error(e);
+      toast('Could not convert: ' + (e.message || e));
+    }
+  });
+}
+
+let pptxLibPromise = null;
+function loadPptxLib() {
+  if (window.PptxGenJS) return Promise.resolve(window.PptxGenJS);
+  if (pptxLibPromise) return pptxLibPromise;
+  pptxLibPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'vendor/pptxgen.bundle.js';
+    s.onload = () => resolve(window.PptxGenJS);
+    s.onerror = () => reject(new Error('PowerPoint engine could not be loaded'));
+    document.head.appendChild(s);
+  });
+  return pptxLibPromise;
 }
 
 /* ================= SIGN / TEXT / DOODLE ================= */

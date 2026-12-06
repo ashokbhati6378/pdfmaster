@@ -103,10 +103,19 @@ async function nativeDeliver(blob, name) {
       fr.readAsDataURL(blob);
     });
     const safe = name.replace(/[\\/:*?"<>|]+/g, '-');
-    const written = await Fs.writeFile({ path: safe, data: b64, directory: 'CACHE', recursive: true });
+    // 1) try the public Documents folder so the file shows up in the phone's file manager
+    let written = null;
+    try {
+      written = await Fs.writeFile({ path: 'PDF Master/' + safe, data: b64, directory: 'DOCUMENTS', recursive: true });
+      toast('Saved to Documents/PDF Master/' + safe);
+    } catch (_) { /* scoped storage — fall back to cache + share sheet */ }
+    // 2) offer the system share sheet (Save to Files, Drive, WhatsApp, printer…)
     if (Sh) {
-      await Sh.share({ title: safe, url: written.uri, dialogTitle: 'Save or share ' + safe });
-    } else {
+      try {
+        if (!written) written = await Fs.writeFile({ path: safe, data: b64, directory: 'CACHE', recursive: true });
+        await Sh.share({ title: safe, url: written.uri, dialogTitle: 'Save or share ' + safe });
+      } catch (_) { /* user dismissed the sheet */ }
+    } else if (!written) {
       toast('Saved to app storage: ' + safe);
     }
     return true;
@@ -152,7 +161,41 @@ export async function shareBlob(blob, name) {
   }
   return false;
 }
-export function pickFile(accept = 'application/pdf', multiple = false) {
+/* ---- device file access ----
+   On Android the Capacitor FilePicker plugin opens the system file browser (SAF),
+   so the user can pick from Downloads, Drive, SD card, WhatsApp folders, etc. */
+function nativePicker() {
+  const C = window.Capacitor;
+  if (!C || !C.isNativePlatform || !C.isNativePlatform()) return null;
+  return (C.Plugins && C.Plugins.FilePicker) || null;
+}
+export const canBrowseDevice = () => !!nativePicker();
+
+function pickedToFile(f) {
+  const bytes = b64ToBytes(f.data || '');
+  return {
+    name: f.name || 'document.pdf',
+    size: f.size || bytes.byteLength,
+    type: f.mimeType || 'application/pdf',
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  };
+}
+
+export async function pickFile(accept = 'application/pdf', multiple = false) {
+  const FP = nativePicker();
+  if (FP) {
+    try {
+      const types = String(accept).split(',').map(s => s.trim()).filter(Boolean);
+      const res = await FP.pickFiles({ types, multiple, readData: true });
+      const files = (res && res.files ? res.files : []).filter(f => f && (f.data || f.path));
+      if (!files.length) return multiple ? [] : null;
+      const mapped = files.map(pickedToFile);
+      return multiple ? mapped : mapped[0];
+    } catch (e) {
+      if (/cancel/i.test(String(e && e.message))) return multiple ? [] : null;
+      console.warn('native picker unavailable, falling back', e);
+    }
+  }
   return new Promise(res => {
     const inp = document.getElementById('hiddenFile');
     inp.value = '';
