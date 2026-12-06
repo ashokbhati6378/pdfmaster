@@ -1112,25 +1112,60 @@ export async function doodleTool(root) {
 
 /* ================= SCAN ================= */
 /* Native camera capture — system camera app with the real Android permission dialog */
+let lastCameraError = '';
 async function nativeCamera(Cam) {
+  lastCameraError = '';
   try {
     let st = await Cam.checkPermissions();
     if (!st || st.camera !== 'granted') st = await Cam.requestPermissions({ permissions: ['camera'] });
-    if (!st || st.camera !== 'granted') { toast('Allow camera access to scan pages'); return null; }
+    if (!st || st.camera !== 'granted') { lastCameraError = 'Camera permission denied'; return null; }
   } catch (_) { /* plugin may prompt on its own */ }
-  try {
-    const photo = await Cam.getPhoto({
-      quality: 90, resultType: 'dataUrl', source: 'CAMERA', direction: 'REAR', saveToGallery: false,
-      width: 2200, height: 3000, correctOrientation: true,
-    });
-    const b64 = String(photo.dataUrl || '').split(',')[1];
-    if (!b64) return null;
-    const bytes = b64ToBytes(b64);
-    return new File([bytes], 'scan-' + Date.now() + '.jpg', { type: 'image/jpeg' });
-  } catch (e) {
-    if (!/cancel/i.test(String(e && e.message))) toast('Camera: ' + (e.message || e));
-    return null;
+
+  // Try a full-quality data URL first, then lighter variants: some devices
+  // fail the bridge transfer for very large base64 strings.
+  const attempts = [
+    { quality: 85, allowEditing: false, resultType: 'dataUrl', source: 'CAMERA', direction: 'REAR', saveToGallery: false, width: 1800, height: 2400, correctOrientation: true },
+    { quality: 80, allowEditing: false, resultType: 'dataUrl', source: 'CAMERA', saveToGallery: false },
+    { quality: 70, resultType: 'dataUrl', source: 'CAMERA' },
+  ];
+  for (const opts of attempts) {
+    try {
+      const photo = await Cam.getPhoto(opts);
+      if (photo && photo.dataUrl) {
+        const b64 = String(photo.dataUrl).split(',')[1];
+        if (!b64) { lastCameraError = 'Empty photo'; continue; }
+        return new File([b64ToBytes(b64)], 'scan-' + Date.now() + '.jpg', { type: 'image/jpeg' });
+      }
+      const url = photo && (photo.webPath || photo.path);
+      if (url) {
+        const blob = await (await fetch(url)).blob();
+        return new File([blob], 'scan-' + Date.now() + '.jpg', { type: blob.type || 'image/jpeg' });
+      }
+    } catch (e) {
+      const msg = String((e && e.message) || e);
+      if (/cancel/i.test(msg)) return null;     // user backed out — no error banner
+      lastCameraError = msg;
+    }
   }
+  return null;
+}
+
+/* WebView file chooser fallback — opens the phone camera without the plugin. */
+function systemCameraCapture() {
+  return new Promise(res => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = 'image/*';
+    inp.setAttribute('capture', 'environment');
+    inp.style.display = 'none';
+    inp.onchange = () => {
+      const f = inp.files && inp.files[0] ? inp.files[0] : null;
+      inp.remove();
+      res(f);
+    };
+    document.body.appendChild(inp);
+    inp.click();
+  });
 }
 
 async function cameraSession(onShots) {
@@ -1140,30 +1175,53 @@ async function cameraSession(onShots) {
   // Android: native camera plugin so permissions + system UI behave correctly
   if (Cam) {
     const body = el('div', '');
-    body.innerHTML = `<div class="scan-grid" id="scanGrid"></div>
-      <p class="note" id="scanCount">0 pages captured</p>`;
-    const grid = $('#scanGrid', body);
-    const count = $('#scanCount', body);
+    const grid = el('div', 'scan-grid');
+    grid.id = 'scanGrid';
+    const count = el('p', 'note', '0 pages captured');
+    count.id = 'scanCount';
+    body.append(grid, count);
     const shots = [];
-    const btns = el('div', 'row');
-    btns.style.marginTop = '12px';
-    const cap = el('button', 'primary', 'Capture page');
-    cap.style.cssText = 'flex:1;padding:13px;border-radius:14px;background:var(--accent);color:#fff;font-weight:600';
-    const done = el('button', 'ghost', 'Done');
-    done.style.cssText = 'flex:0 0 auto;padding:13px 18px;border-radius:14px;background:var(--card)';
-    btns.append(cap, done);
-    body.appendChild(btns);
-    const m = modal({ title: 'Scan pages', body, actions: [] });
-    cap.onclick = async () => {
-      cap.disabled = true;
-      const f = await nativeCamera(Cam);
-      cap.disabled = false;
+    const addShot = f => {
       if (!f) return;
       shots.push(f);
       const img = document.createElement('img');
       img.src = URL.createObjectURL(f);
       grid.appendChild(img);
       count.textContent = `${shots.length} page${shots.length > 1 ? 's' : ''} captured`;
+    };
+    const btns = el('div', 'row');
+    btns.style.marginTop = '12px';
+    const cap = el('button', 'primary', 'Capture page');
+    cap.style.cssText = 'flex:1;padding:13px;border-radius:14px;background:var(--accent);color:#fff;font-weight:600';
+    const gal = el('button', 'ghost', 'Gallery');
+    gal.style.cssText = 'flex:0 0 auto;padding:13px 14px;border-radius:14px;background:var(--card)';
+    const done = el('button', 'ghost', 'Done');
+    done.style.cssText = 'flex:0 0 auto;padding:13px 18px;border-radius:14px;background:var(--card)';
+    btns.append(cap, gal, done);
+    body.appendChild(btns);
+    const errLine = el('p', 'note', '');
+    errLine.style.cssText = 'color:var(--danger);margin-top:8px';
+    const sysBtn = el('button', 'ghost', 'Open phone camera instead');
+    sysBtn.style.cssText = 'width:100%;padding:12px;border-radius:12px;background:var(--card);margin-top:6px;display:none';
+    body.append(errLine, sysBtn);
+    const m = modal({ title: 'Scan pages', body, actions: [] });
+
+    cap.onclick = async () => {
+      cap.disabled = true;
+      errLine.textContent = '';
+      const f = await nativeCamera(Cam);
+      cap.disabled = false;
+      if (f) { addShot(f); return; }
+      errLine.textContent = lastCameraError ? 'Camera: ' + lastCameraError : '';
+      sysBtn.style.display = 'block';
+    };
+    sysBtn.onclick = async () => {
+      const f = await systemCameraCapture();
+      if (f) { addShot(f); errLine.textContent = ''; sysBtn.style.display = 'none'; }
+    };
+    gal.onclick = async () => {
+      const fs = await pickFile('image/*', true);
+      (Array.isArray(fs) ? fs : fs ? [fs] : []).forEach(addShot);
     };
     done.onclick = () => { m.close(); onShots(shots); };
     return;

@@ -45,6 +45,27 @@ def main(path):
             ET.Element('uses-feature', {a('name'): 'android.hardware.camera', a('required'): 'false'}),
         )
 
+    # Android 11+ package visibility: without these the camera / gallery
+    # intents are invisible and Camera.getPhoto fails with "No Activity found".
+    queries = root.find('queries')
+    if queries is None:
+        queries = ET.Element('queries')
+        root.insert(list(root).index(app), queries)
+
+    def visible_intent(action, mime=None):
+        for it in queries.findall('intent'):
+            if any(x.get(a('name')) == action for x in it.findall('action')):
+                return
+        it = ET.SubElement(queries, 'intent')
+        ET.SubElement(it, 'action', {a('name'): action})
+        if mime:
+            ET.SubElement(it, 'data', {a('mimeType'): mime})
+
+    visible_intent('android.media.action.IMAGE_CAPTURE')
+    visible_intent('android.intent.action.GET_CONTENT', 'image/*')
+    visible_intent('android.intent.action.PICK', 'image/*')
+    visible_intent('android.intent.action.VIEW')
+
     app.set(a('requestLegacyExternalStorage'), 'true')
 
     for act in app.findall('activity'):
