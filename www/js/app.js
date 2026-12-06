@@ -395,7 +395,9 @@ function askPin(hasPin) {
             if (!hasPin) {
               const v2 = $('#vpin2', b).value.trim();
               if (v !== v2) { $('#vpinErr', b).textContent = 'Dono PIN match nahi kar rahe'; return true; }
-              localStorage.setItem('vaultPin', await sha256hex(v));
+              const hash = await sha256hex(v);
+              localStorage.setItem('vaultPin', hash);
+              try { if (host && host.setPin) host.setPin(hash); } catch (_) { }
               toast('Private PIN set');
               finish(true);
               return false;
@@ -412,8 +414,13 @@ function askPin(hasPin) {
 
 export async function ensureVaultUnlocked() {
   if (vaultUnlocked) return true;
-  const hasPin = !!localStorage.getItem('vaultPin');
-  const ok = await askPin(hasPin);
+  const host = window.PdfMasterHost;
+  let pinHash = localStorage.getItem('vaultPin');
+  if (!pinHash && host && host.getPin) {
+    try { pinHash = host.getPin(); } catch (_) { pinHash = null; }
+    if (pinHash) localStorage.setItem('vaultPin', pinHash);
+  }
+  const ok = await askPin(!!pinHash);
   if (ok) vaultUnlocked = true;
   return ok;
 }

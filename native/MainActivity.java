@@ -248,10 +248,97 @@ public class MainActivity extends BridgeActivity {
       }
     }
 
+    private File vaultRoot() {
+      return new File(Environment.getExternalStorageDirectory(), ".pdfmaster");
+    }
+
     private File vaultDir() {
-      File dir = new File(getFilesDir(), "vault");
-      if (!dir.exists()) dir.mkdirs();
-      return dir;
+      // Keep the vault in hidden shared storage so it survives app uninstall.
+      try {
+        File root = vaultRoot();
+        File ext = new File(root, "vault");
+        boolean ok = ext.exists() || ext.mkdirs();
+        if (ok) {
+          File noMedia = new File(root, ".nomedia");
+          if (!noMedia.exists()) noMedia.createNewFile();
+          migrateVault(ext);
+          return ext;
+        }
+      } catch (Exception ignored) { /* no storage permission yet */ }
+      File internal = new File(getFilesDir(), "vault");
+      if (!internal.exists()) internal.mkdirs();
+      return internal;
+    }
+
+    private void migrateVault(File ext) {
+      File internal = new File(getFilesDir(), "vault");
+      if (!internal.isDirectory()) return;
+      File[] old = internal.listFiles();
+      if (old == null) return;
+      for (File f : old) {
+        try {
+          File dest = new File(ext, f.getName());
+          if (dest.exists()) {
+            f.delete();
+            continue;
+          }
+          try (InputStream in = new java.io.FileInputStream(f);
+               OutputStream out = new FileOutputStream(dest)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+          }
+          f.delete();
+        } catch (Exception ignored) { /* retry next launch */ }
+      }
+    }
+
+    private String readPin(File f) {
+      try {
+        if (!f.exists()) return null;
+        byte[] b = new byte[(int) f.length()];
+        try (InputStream in = new java.io.FileInputStream(f)) {
+          int off = 0, n;
+          while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n;
+        }
+        String s = new String(b, "UTF-8").trim();
+        return s.length() ? s : null;
+      } catch (Exception e) {
+        return null;
+      }
+    }
+
+    private boolean writePin(File f, String hash) {
+      try {
+        File dir = f.getParentFile();
+        if (dir != null && !dir.exists()) dir.mkdirs();
+        try (FileOutputStream out = new FileOutputStream(f)) {
+          out.write(hash.getBytes("UTF-8"));
+        }
+        return true;
+      } catch (Exception e) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface
+    public String getPin() {
+      File ext = new File(vaultRoot(), ".pin");
+      File in = new File(getFilesDir(), ".pin");
+      String s = readPin(ext);
+      if (s == null) {
+        s = readPin(in);
+        // promote a PIN saved before storage access was granted
+        if (s != null) writePin(ext, s);
+      }
+      return s;
+    }
+
+    @JavascriptInterface
+    public boolean setPin(String hash) {
+      writePin(new File(getFilesDir(), ".pin"), hash);
+      boolean ok = writePin(new File(vaultRoot(), ".pin"), hash);
+      return ok;
     }
 
     private String safeName(String name) {

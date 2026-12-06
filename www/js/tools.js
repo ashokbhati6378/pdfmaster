@@ -1315,7 +1315,7 @@ export async function vaultTool(root) {
     return;
   }
   toolbarBtn(root, 'Lock private space', () => window.dispatchEvent(new Event('pdfmaster-lock')), 'ghost');
-  root.appendChild(el('p', 'note', 'Hide photos and videos from your gallery. They move into PDF Master’s private storage — only this screen can see them. Large files (30–40 MB) are handled on the device.'));
+  root.appendChild(el('p', 'note', 'Hide photos and videos from your gallery. They are stored in hidden phone storage, so they stay safe even if the app is uninstalled and reinstalled. Large files (30–40 MB) are handled on the device.'));
 
   const hiddenList = el('div', 'file-list');
   const mediaList = el('div', 'file-list');
