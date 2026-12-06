@@ -45,9 +45,11 @@ mammoth, which are vendored in `www/vendor/` — no npm build step, no server.
 - Full dark and light themes, plus reduce-transparency and reduce-motion switches for low-end phones
 
 ### Capture
-- Smart Scan: camera capture, contrast enhancement, multi-page PDF
+- Smart Scan: camera capture (with the proper Android camera permission), contrast enhancement, multi-page PDF
 - ID card scan: front + back on one A4 sheet
-- Import / print existing PDFs
+- Import / print existing PDFs through the Android system print dialog
+- Open PDFs from other apps, and set PDF Master as the default PDF viewer
+- Save results to Downloads/PDF Master, Documents/PDF Master or the share sheet
 
 ---
 

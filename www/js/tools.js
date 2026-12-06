@@ -70,7 +70,18 @@ export async function printTool(root) {
   pickCard(root, { onChange: f => (file = f[0]) });
   toolbarBtn(root, 'Print', async () => {
     if (!file) return toast('Pick a PDF first');
-    const url = URL.createObjectURL(new Blob([await fileBytes(file)], { type: 'application/pdf' }));
+    const bytes = await fileBytes(file);
+    const host = window.PdfMasterHost;
+    if (host && host.printPdf) {
+      const b64 = await new Promise(res => {
+        const fr = new FileReader();
+        fr.onload = () => res(String(fr.result).split(',')[1]);
+        fr.readAsDataURL(new Blob([bytes], { type: 'application/pdf' }));
+      });
+      host.printPdf(b64, file.name || 'document.pdf');
+      return toast('Opening print dialog…');
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
     const w = window.open(url, '_blank');
     if (!w) {
       const f = document.createElement('iframe');
@@ -1091,7 +1102,64 @@ export async function doodleTool(root) {
 }
 
 /* ================= SCAN ================= */
+/* Native camera capture — system camera app with the real Android permission dialog */
+async function nativeCamera(Cam) {
+  try {
+    let st = await Cam.checkPermissions();
+    if (!st || st.camera !== 'granted') st = await Cam.requestPermissions({ permissions: ['camera'] });
+    if (!st || st.camera !== 'granted') { toast('Allow camera access to scan pages'); return null; }
+  } catch (_) { /* plugin may prompt on its own */ }
+  try {
+    const photo = await Cam.getPhoto({
+      quality: 85, resultType: 'dataUrl', source: 'CAMERA', direction: 'REAR', saveToGallery: false,
+    });
+    const b64 = String(photo.dataUrl || '').split(',')[1];
+    if (!b64) return null;
+    const bytes = b64ToBytes(b64);
+    return new File([bytes], 'scan-' + Date.now() + '.jpg', { type: 'image/jpeg' });
+  } catch (e) {
+    if (!/cancel/i.test(String(e && e.message))) toast('Camera: ' + (e.message || e));
+    return null;
+  }
+}
+
 async function cameraSession(onShots) {
+  const Cap = window.Capacitor;
+  const Cam = Cap && Cap.isNativePlatform && Cap.isNativePlatform() && Cap.Plugins && Cap.Plugins.Camera;
+
+  // Android: native camera plugin so permissions + system UI behave correctly
+  if (Cam) {
+    const body = el('div', '');
+    body.innerHTML = `<div class="scan-grid" id="scanGrid"></div>
+      <p class="note" id="scanCount">0 pages captured</p>`;
+    const grid = $('#scanGrid', body);
+    const count = $('#scanCount', body);
+    const shots = [];
+    const btns = el('div', 'row');
+    btns.style.marginTop = '12px';
+    const cap = el('button', 'primary', 'Capture page');
+    cap.style.cssText = 'flex:1;padding:13px;border-radius:14px;background:var(--accent);color:#fff;font-weight:600';
+    const done = el('button', 'ghost', 'Done');
+    done.style.cssText = 'flex:0 0 auto;padding:13px 18px;border-radius:14px;background:var(--card)';
+    btns.append(cap, done);
+    body.appendChild(btns);
+    const m = modal({ title: 'Scan pages', body, actions: [] });
+    cap.onclick = async () => {
+      cap.disabled = true;
+      const f = await nativeCamera(Cam);
+      cap.disabled = false;
+      if (!f) return;
+      shots.push(f);
+      const img = document.createElement('img');
+      img.src = URL.createObjectURL(f);
+      grid.appendChild(img);
+      count.textContent = `${shots.length} page${shots.length > 1 ? 's' : ''} captured`;
+    };
+    done.onclick = () => { m.close(); onShots(shots); };
+    return;
+  }
+
+  // Browser fallback: live preview via getUserMedia
   const body = el('div', '');
   body.innerHTML = `<video id="cam" playsinline autoplay muted style="width:100%;border-radius:14px;background:#000"></video>
     <div class="row" style="margin-top:10px">
@@ -1191,7 +1259,10 @@ export async function idCardTool(root) {
     const box = el('button', 'dropzone', `<b>${i === 0 ? 'Front' : 'Back'}</b>Tap to capture`);
     box.style.minHeight = '110px';
     box.onclick = async () => {
-      const f = await pickFile('image/*');
+      const Cap = window.Capacitor;
+      const Cam = Cap && Cap.isNativePlatform && Cap.isNativePlatform() && Cap.Plugins && Cap.Plugins.Camera;
+      let f = Cam ? await nativeCamera(Cam) : null;
+      if (!f) f = await pickFile('image/*');
       if (f) { slots[i] = f; box.innerHTML = `<b>${i === 0 ? 'Front' : 'Back'}</b><img src="${URL.createObjectURL(f)}" style="width:100%;border-radius:8px">`; }
     };
     wrap.appendChild(box);

@@ -87,14 +87,16 @@ function webDownload(blob, name) {
   toast('Saved: ' + name);
 }
 
-/* On Android (Capacitor) a blob download does nothing, so write the file with the
-   Filesystem plugin and open the system share sheet. Falls back to a download link. */
+/* On Android (Capacitor) a blob download does nothing, so save straight to the
+   phone's Downloads/PDF Master folder through the native bridge, fall back to
+   the Filesystem plugin (Documents) and finally to the system share sheet. */
 async function nativeDeliver(blob, name) {
   const Cap = window.Capacitor;
   if (!Cap || !Cap.isNativePlatform || !Cap.isNativePlatform()) return false;
   const Fs = Cap.Plugins && Cap.Plugins.Filesystem;
   const Sh = Cap.Plugins && Cap.Plugins.Share;
-  if (!Fs) return false;
+  const Host = window.PdfMasterHost;
+  if (!Fs && !Host) return false;
   try {
     const b64 = await new Promise((res, rej) => {
       const fr = new FileReader();
@@ -103,20 +105,24 @@ async function nativeDeliver(blob, name) {
       fr.readAsDataURL(blob);
     });
     const safe = name.replace(/[\\/:*?"<>|]+/g, '-');
-    // 1) try the public Documents folder so the file shows up in the phone's file manager
-    let written = null;
-    try {
-      written = await Fs.writeFile({ path: 'PDF Master/' + safe, data: b64, directory: 'DOCUMENTS', recursive: true });
-      toast('Saved to Documents/PDF Master/' + safe);
-    } catch (_) { /* scoped storage — fall back to cache + share sheet */ }
-    // 2) offer the system share sheet (Save to Files, Drive, WhatsApp, printer…)
-    if (Sh) {
+    let savedTo = '';
+    if (Host && Host.saveFile) {
       try {
-        if (!written) written = await Fs.writeFile({ path: safe, data: b64, directory: 'CACHE', recursive: true });
-        await Sh.share({ title: safe, url: written.uri, dialogTitle: 'Save or share ' + safe });
+        if (Host.saveFile(b64, safe, blob.type || 'application/pdf')) savedTo = 'Downloads/PDF Master/' + safe;
+      } catch (_) { /* ignore */ }
+    }
+    if (!savedTo && Fs) {
+      try {
+        await Fs.writeFile({ path: 'PDF Master/' + safe, data: b64, directory: 'DOCUMENTS', recursive: true });
+        savedTo = 'Documents/PDF Master/' + safe;
+      } catch (_) { /* scoped storage — fall back to the share sheet */ }
+    }
+    if (savedTo) toast('Saved to ' + savedTo);
+    if (!savedTo && Sh && Fs) {
+      try {
+        const w = await Fs.writeFile({ path: safe, data: b64, directory: 'CACHE', recursive: true });
+        await Sh.share({ title: safe, url: w.uri, dialogTitle: 'Save or share ' + safe });
       } catch (_) { /* user dismissed the sheet */ }
-    } else if (!written) {
-      toast('Saved to app storage: ' + safe);
     }
     return true;
   } catch (e) {

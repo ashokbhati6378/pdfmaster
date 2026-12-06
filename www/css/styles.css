@@ -692,3 +692,6 @@ body.no-tab .toast{bottom:calc(24px + var(--safe-b))}
   .grid{grid-template-columns:repeat(5,1fr)}
   .grid.wide{grid-template-columns:repeat(4,1fr)}
 }
+/* camera scan captures */
+.scan-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(68px,1fr));gap:8px;margin:2px 0 8px}
+.scan-grid img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:10px;border:1px solid var(--stroke);background:var(--glass-2)}

@@ -283,7 +283,18 @@ $('#btnMore').onclick = () => {
     if (!ok) toast('Sharing not supported here — use Save a copy');
   });
   add('download', 'Save a copy', 'Documents/PDF Master', () => saveBytes(V.rec.bytes, baseName(V.rec.name) + '-copy.pdf'));
-  add('print', 'Print', 'System print dialog', () => {
+  add('print', 'Print', 'System print dialog', async () => {
+    const host = window.PdfMasterHost;
+    if (host && host.printPdf) {
+      const b64 = await new Promise(res => {
+        const fr = new FileReader();
+        fr.onload = () => res(String(fr.result).split(',')[1]);
+        fr.readAsDataURL(new Blob([V.rec.bytes], { type: 'application/pdf' }));
+      });
+      host.printPdf(b64, baseName(V.rec.name) + '.pdf');
+      toast('Opening print dialog…');
+      return;
+    }
     const url = URL.createObjectURL(new Blob([V.rec.bytes], { type: 'application/pdf' }));
     const f = document.createElement('iframe');
     f.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px';

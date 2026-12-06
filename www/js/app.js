@@ -1,6 +1,6 @@
 /* app.js — shell, navigation, library, home, tools catalogue */
 import {
-  $, $$, el, toast, pickFile, fileBytes, kb, escapeHtml, canBrowseDevice,
+  $, $$, el, toast, pickFile, fileBytes, kb, escapeHtml, canBrowseDevice, b64ToBytes,
 } from './core.js';
 import { icon, toolIcon, hydrateIcons } from './icons.js';
 import { allFiles, delFile, clearFiles, putFile, getFile, updateFile } from './db.js';
@@ -407,6 +407,36 @@ function wire() {
   };
 
   syncSwitches();
+
+  // Android hardware back button: close overlays first, then navigate back
+  const AppPlugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+  if (AppPlugin) {
+    AppPlugin.addListener('backButton', () => {
+      const ov = $('#overlay');
+      const sheetEl = $('#readerSheet');
+      if (ov && ov.classList.contains('open')) { document.getElementById('modalClose')?.click(); return; }
+      if (sheetEl && sheetEl.classList.contains('open')) { document.getElementById('sheetClose')?.click(); return; }
+      if (state.view !== 'home') { goBack(); return; }
+      AppPlugin.exitApp();
+    });
+  }
+
+  // PDFs opened from another app ("Open with PDF Master" / default viewer)
+  const takeHostIntent = async () => {
+    const host = window.PdfMasterHost;
+    if (!host || !host.takeData) return;
+    try {
+      const name = host.takeName() || 'Opened PDF.pdf';
+      const data = host.takeData();
+      if (!data) return;
+      const rec = await saveToLibrary(name, b64ToBytes(data));
+      toast('Opened ' + rec.name);
+      openReader(rec);
+      renderHome();
+    } catch (e) { toast('Could not open that file'); }
+  };
+  window.addEventListener('pdfmaster-intent', takeHostIntent);
+  setTimeout(takeHostIntent, 450);
 }
 
 async function boot() {
