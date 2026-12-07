@@ -79,6 +79,7 @@ export async function openReader(rec) {
   V.scale = z >= MIN_ZOOM && z <= MAX_ZOOM ? z : 1;
   V.night = localStorage.getItem('night') === '1';
   V.text = {};
+  V.lockCurrent = false;
   lastY = 0;
   $('#thumbGrid').dataset.doc = '';
   buildShell();
@@ -93,18 +94,17 @@ export async function openReader(rec) {
 function history_back() { document.querySelector('#view-reader [data-back]')?.click(); }
 
 /* ---------- page shell + lazy rendering ---------- */
-function buildShell() {
+function buildShell(prevHeights) {
   const wrap = $('#pageWrap');
   wrap.innerHTML = '';
   const gen = ++V.renderGen;
   V.holders = [];
-  // Size every holder from the first page so scrolling and jumping are stable
-  // before pages render. Real sizes replace the estimate as pages load.
-  const est = V.est || { w: 0, h: 0 };
   for (let i = 1; i <= V.doc.numPages; i++) {
     const holder = el('div', 'pg-holder');
     holder.dataset.page = i;
-    holder.innerHTML = `<div class="ph">Page ${i}</div>`;
+    const h = prevHeights && prevHeights[i - 1];
+    if (h) holder.style.minHeight = h + 'px';
+    holder.innerHTML = `<div class="ph" style="${h ? `height:${h}px` : ''}">Page ${i}</div>`;
     wrap.appendChild(holder);
     V.holders.push(holder);
   }
@@ -169,15 +169,36 @@ function releasePage(holder) {
 
 function rerenderAll(keepPage) {
   const p = keepPage || V.current;
-  buildShell();
-  requestAnimationFrame(() => jumpTo(p, true));
+  // remember where in the current page the viewport top sits, so zoom feels anchored
+  const holder = V.holders[p - 1];
+  const prevH = holder ? holder.getBoundingClientRect().height : 0;
+  const offset = holder ? (84 - holder.getBoundingClientRect().top) : 0; // px into the page (below sticky header)
+  const ratio = prevH > 0 ? Math.max(0, Math.min(1, offset / prevH)) : 0;
+
+  const prevHeights = V.holders.map(h => Math.round(h.getBoundingClientRect().height));
+  V.lockCurrent = true;
+  buildShell(prevHeights);
+  requestAnimationFrame(() => {
+    const h2 = V.holders[p - 1];
+    if (h2) {
+      // place viewport at the same relative point in the page
+      const baseY = h2.getBoundingClientRect().top + window.scrollY - 84;
+      const newH = parseInt(h2.style.minHeight) || h2.getBoundingClientRect().height || 0;
+      window.scrollTo({ top: Math.max(0, baseY + ratio * newH), behavior: 'auto' });
+    } else {
+      jumpTo(p, true);
+    }
+    setCurrent(p);
+    // unlock after the layout/scroll settles so the page tracker doesn't jump away
+    setTimeout(() => { V.lockCurrent = false; updateCurrentFromScroll(); }, 160);
+  });
 }
 
 /* ---------- current page from scroll position ---------- */
 let rafScroll = 0;
 function updateCurrentFromScroll() {
   rafScroll = 0;
-  if (!V.doc || !V.holders.length) return;
+  if (!V.doc || !V.holders.length || V.lockCurrent) return;
   const probe = window.innerHeight * 0.35;
   let best = V.current;
   for (const h of V.holders) {

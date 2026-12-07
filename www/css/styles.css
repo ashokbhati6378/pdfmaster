@@ -1,5 +1,5 @@
-/* ============================================================
-   PDF Master — design system (v1.11 "Paper")
+﻿/* ============================================================
+   PDF Master â€” design system (v1.11 "Paper")
    Flat solid surfaces, crisp type, five switchable palettes. Pure CSS, offline.
    ============================================================ */
 
@@ -393,7 +393,7 @@ body.no-tab{padding-bottom:0}
 }
 .page-wrap.night .pg{filter:invert(.92) hue-rotate(180deg) contrast(.94) brightness(.96)}
 .page-wrap .ph{
-  color:var(--ink-3);font-size:12px;height:320px;width:min(86%,420px);display:grid;place-items:center;
+  color:var(--ink-3);font-size:12px;min-height:320px;width:min(86%,420px);display:grid;place-items:center;
   background:var(--glass);border:1px solid var(--stroke);border-radius:18px;
   -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
   animation:pulse 1.8s ease-in-out infinite;
@@ -720,8 +720,8 @@ body.in-reader .toast{bottom:calc(84px + var(--safe-b))}
 
 
 /* ============================================================
-   v1.11 REDESIGN — flat, solid, calm. Overrides the glass layer above.
-   Palettes are chosen with <html data-palette="…">; data-theme stays
+   v1.11 REDESIGN â€” flat, solid, calm. Overrides the glass layer above.
+   Palettes are chosen with <html data-palette="â€¦">; data-theme stays
    light|dark so older selectors keep working.
    ============================================================ */
 :root,[data-palette="paper"]{
@@ -866,7 +866,7 @@ button.ghost,.btn.ghost{background:var(--glass-2);border:0;box-shadow:none;borde
 .fc-prog i,.fr-prog i{background:var(--accent)}
 .fr-prog{background:var(--glass-3)}
 
-/* palette picker (About → Theme) */
+/* palette picker (About â†’ Theme) */
 .theme-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:2px 0}
 .theme-sw{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 2px;border-radius:12px;border:2px solid transparent;
   font-size:10.5px;font-weight:650;color:var(--ink-2)}

@@ -1,5 +1,10 @@
-# Changelog
+﻿# Changelog
 
+## 1.13
+
+### Fixed
+- Reader zoom in/out jumped to page 1 and lost your reading position: re-render now keeps the same page and relative scroll position locked while pages redraw.
+- Page placeholders no longer collapse during zoom/re-render (caused scroll jump).
 ## 1.12
 
 ### New
@@ -13,7 +18,7 @@
 ## 1.11
 
 ### New
-- Redesigned UI: flat "Paper" look, docked tab/reader bars, five switchable themes (Paper, Ocean, Ink, Forest, AMOLED) chosen in More → Theme; saved and applied before first paint.
+- Redesigned UI: flat "Paper" look, docked tab/reader bars, five switchable themes (Paper, Ocean, Ink, Forest, AMOLED) chosen in More â†’ Theme; saved and applied before first paint.
 - New logo and icons (PWA, maskable, Android launcher, store).
 - Reader: pinch-to-zoom, double-tap zoom, tap to show/hide toolbars, reading-progress bar, password prompt for protected PDFs, lazy thumbnails, search as you type with "No match" state.
 - Library: rename, share and delete a single file; reading progress on file cards; optional name on Home.
@@ -42,3 +47,4 @@
 - File names are escaped (no HTML injection from odd file names).
 - Offline: service worker now precaches the lock and PPTX engines; cache bumped to v12.
 - Hinglish error messages in the PIN dialog replaced with English.
+

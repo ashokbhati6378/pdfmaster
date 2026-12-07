@@ -1,10 +1,10 @@
-/*
+﻿/*
  * PDF Master service worker.
  * Strategy: cache-first for everything on this origin, with a small
  * stale-while-revalidate pass for the app shell so updates land on the
  * next visit. Bump VERSION whenever you deploy changed files.
  */
-const VERSION = 'v13';
+const VERSION = 'v14';
 const CACHE_NAME = `pdfmaster-${VERSION}`;
 
 const CORE_ASSETS = [
