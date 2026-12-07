@@ -4,7 +4,7 @@
  * stale-while-revalidate pass for the app shell so updates land on the
  * next visit. Bump VERSION whenever you deploy changed files.
  */
-const VERSION = 'v11';
+const VERSION = 'v12';
 const CACHE_NAME = `pdfmaster-${VERSION}`;
 
 const CORE_ASSETS = [
@@ -15,6 +15,8 @@ const CORE_ASSETS = [
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
+  './icons/icon-512-maskable.png',
+  './icons/icon.svg',
   './js/app.js',
   './js/core.js',
   './js/db.js',
@@ -27,6 +29,8 @@ const CORE_ASSETS = [
   './vendor/pdf-lib.min.js',
   './vendor/pdf.min.js',
   './vendor/pdf.worker.min.js',
+  './vendor/pdf-lib-encrypt.min.js',
+  './vendor/pptxgen.bundle.js',
 ];
 
 // Files that may not exist yet. Each one is cached independently so a

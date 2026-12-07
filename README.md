@@ -39,10 +39,10 @@ mammoth, which are vendored in `www/vendor/` — no npm build step, no server.
 - PPTX → PDF (slide text layout) and PDF → PPTX (one slide image per page)
 
 ### Design
-- Liquid Glass interface: frosted surfaces, floating bars, soft depth and fluid motion
+- Clean flat interface (v1.11 "Paper"): solid surfaces, docked bars, five themes — Paper, Ocean, Ink, Forest and AMOLED
 - Greeting home with glass search, recents, favourites, all files and a tools grid
 - Distraction-free reader: chrome hides while you scroll, floating page controls
-- Full dark and light themes, plus reduce-transparency and reduce-motion switches for low-end phones
+- Light and dark themes with a one-tap toggle, plus a reduce-motion switch for low-end phones
 - Private space: hidden photos and videos behind a PIN or fingerprint — no visible button, swipe down on the More page to open it. Files are encrypted with AES-256 using the PIN and survive app uninstall
 
 ### Capture

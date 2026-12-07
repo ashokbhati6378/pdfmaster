@@ -4,7 +4,7 @@ import {
 } from './core.js';
 import { icon, toolIcon, hydrateIcons } from './icons.js';
 import { allFiles, delFile, clearFiles, putFile, getFile, updateFile } from './db.js';
-import { openReader } from './reader.js';
+import { openReader, readerChromeOpen } from './reader.js';
 import * as T from './tools.js';
 
 const state = {
@@ -51,13 +51,17 @@ const ic = (name, size = 22) => icon(name, size);
 function hydrateAll(root = document) { hydrateIcons(root); }
 
 /* ---------- routing ---------- */
-export function showView(id) {
-  if (id !== state.view) state.back.push(state.view);
+export function showView(id, push = true) {
+  if (push && id !== state.view) {
+    state.back.push(state.view);
+    if (state.back.length > 30) state.back.shift();
+  }
   $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + id));
   state.view = id;
   const noTab = id === 'reader' || id === 'tool';
   $('#tabbar').classList.toggle('hidden', noTab);
   document.body.classList.toggle('no-tab', noTab);
+  document.body.classList.toggle('in-reader', id === 'reader');
   $$('#tabbar button').forEach(b => b.classList.toggle('active', b.dataset.go === id));
   window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
   if (id === 'home') renderHome();
@@ -66,11 +70,23 @@ export function showView(id) {
   if (id === 'about') renderAbout();
 }
 function goBack() {
-  const prev = state.back.pop();
-  showView(prev && prev !== state.view ? prev : 'home');
+  // Skip finished tool screens and the view we are already on.
+  let prev;
+  do { prev = state.back.pop(); } while (prev && (prev === state.view || prev === 'tool'));
+  showView(prev || 'home', false);
 }
 
 /* ---------- home ---------- */
+const userName = () => (localStorage.getItem('userName') || '').trim();
+function applyName() {
+  const n = userName();
+  const t = $('#greetName');
+  if (t) t.textContent = n || 'there';
+  const av = $('#btnAbout');
+  if (av) av.textContent = n ? n.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase() : '☺';
+  const inp = $('#nameInput');
+  if (inp && document.activeElement !== inp) inp.value = n;
+}
 function greeting() {
   const h = new Date().getHours();
   return h < 5 ? 'Still awake?' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : h < 22 ? 'Good evening' : 'Good night';
@@ -90,12 +106,15 @@ function thumbHtml(rec, cls) {
     : `<div class="${cls}">${ic('doc', 20)}</div>`;
 }
 
+const progressBar = rec => (rec.pages > 1 && rec.page > 1)
+  ? `<span class="fr-prog" title="Read ${Math.round((rec.page / rec.pages) * 100)}%"><i style="width:${Math.min(100, Math.round((rec.page / rec.pages) * 100))}%"></i></span>` : '';
+
 function fileCard(rec) {
   const b = el('button', 'file-card', `
     ${thumbHtml(rec, 'fc-thumb')}
     ${rec.favorite ? `<span class="fav-badge">${ic('star', 13)}</span>` : ''}
     <b>${escapeHtml(rec.name)}</b>
-    <small>${rec.pages || '–'} pages · ${fmtSize(rec.size)}</small>`);
+    <small>${rec.pages || '–'} pages · ${fmtSize(rec.size)}</small>${progressBar(rec)}`);
   b.dataset.id = rec.id;
   b.onclick = () => openReader(rec);
   return b;
@@ -106,12 +125,13 @@ function fileRow(rec, { star = true, open = true } = {}) {
     ${thumbHtml(rec, 'fr-thumb')}
     <div class="fr-body">
       <b>${escapeHtml(rec.name)}</b>
-      <small>${rec.pages || '–'} pages · ${fmtSize(rec.size)} · ${shortDate(rec.openedAt)}</small>
+      <small>${rec.pages || '–'} pages · ${fmtSize(rec.size)} · ${shortDate(rec.openedAt)}</small>${progressBar(rec)}
     </div>
     <div class="row-actions">
       ${star ? `<button class="mini-btn ${rec.favorite ? 'on' : ''}" aria-label="Favourite" data-fav="${rec.id}">${ic('star', 18)}</button>` : ''}
-      <span class="chev">${ic('chevron', 18)}</span>
+      ${star ? `<button class="mini-btn" aria-label="More actions" data-more="${rec.id}">${ic('more', 18)}</button>` : `<span class="chev">${ic('chevron', 18)}</span>`}
     </div>`);
+  row.querySelector('[data-more]')?.addEventListener('click', e => { e.stopPropagation(); fileActions(rec); });
   row.querySelector('[data-fav]')?.addEventListener('click', async e => {
     e.stopPropagation();
     await toggleFav(rec.id);
@@ -126,16 +146,72 @@ function fileRow(rec, { star = true, open = true } = {}) {
   return row;
 }
 
+function fileActions(rec) {
+  const body = el('div');
+  const add = (name, label, fn, danger) => {
+    const b = el('button', 'file-row', `
+      <span class="fr-thumb" ${danger ? 'style="color:var(--danger)"' : ''}>${ic(name, 19)}</span>
+      <span class="fr-body"><b ${danger ? 'style="color:var(--danger)"' : ''}>${label}</b></span>`);
+    b.onclick = () => { s.close(); fn(); };
+    body.appendChild(b);
+  };
+  add('star', rec.favorite ? 'Remove from favourites' : 'Add to favourites', async () => { await toggleFav(rec.id); refreshLists(); });
+  add('pen', 'Rename', () => renameFile(rec));
+  add('share', 'Share', async () => {
+    const full = await getFile(rec.id);
+    if (!full || !full.bytes) return toast('File not found');
+    const { shareBlob } = await import('./core.js');
+    const ok = await shareBlob(new Blob([full.bytes], { type: 'application/pdf' }), rec.name);
+    if (!ok) toast('Sharing is not supported here');
+  });
+  add('trash', 'Delete from library', () => confirmDelete(rec), true);
+  const s = sheet(rec.name, body);
+  s.body.style.padding = '0 16px 24px';
+}
+function refreshLists() { renderHome(); if (state.view === 'files') renderFiles(); }
+function renameFile(rec) {
+  const body = el('div', '', `<div class="field"><label>File name</label>
+    <input id="rnInput" type="text" value="${escapeHtml(rec.name.replace(/\.pdf$/i, ''))}" autocomplete="off"></div>`);
+  modal({
+    title: 'Rename', body,
+    actions: [
+      { label: 'Cancel' },
+      {
+        label: 'Save', primary: true, onClick: async b => {
+          const v = $('#rnInput', b).value.trim().replace(/[\\/:*?"<>|]+/g, '-');
+          if (!v) { toast('Enter a name'); return true; }
+          await updateFile(rec.id, { name: v + '.pdf' });
+          toast('Renamed');
+          refreshLists();
+        },
+      },
+    ],
+  });
+  setTimeout(() => $('#rnInput', body)?.select(), 150);
+}
+function confirmDelete(rec) {
+  modal({
+    title: 'Delete this file?',
+    body: `<p class="note">“${escapeHtml(rec.name)}” will be removed from PDF Master. Copies you exported stay in your Downloads or Documents folder.</p>`,
+    actions: [
+      { label: 'Cancel' },
+      { label: 'Delete', primary: true, onClick: async () => { await delFile(rec.id); toast('Deleted'); refreshLists(); } },
+    ],
+  });
+}
+
 async function toggleFav(id) {
-  const rec = await getFile(id);
+  const rec = (state.files || []).find(r => r.id === id) || await getFile(id);
   if (!rec) return;
   await updateFile(id, { favorite: !rec.favorite });
-  toast(rec.favorite ? 'Removed from favourites' : 'Added to favourites');
+  rec.favorite = !rec.favorite;
+  toast(rec.favorite ? 'Added to favourites' : 'Removed from favourites');
 }
 
 export async function renderHome() {
   const line = $('#greetLine');
   if (line) line.textContent = greeting();
+  applyName();
   let list = [];
   try { list = await allFiles(); } catch (_) { }
   state.files = list;
@@ -286,7 +362,7 @@ function renderFiles() {
     $('#libEmpty').classList.toggle('hidden', rows.length > 0);
     const total = list.reduce((s, r) => s + (r.size || 0), 0);
     $('#aboutStorage') && ($('#aboutStorage').textContent =
-      list.length ? `${list.length} documents · ${fmtSize(total)} on this device` : 'Empty');
+      list.length ? `${list.length} document${list.length === 1 ? '' : 's'} · ${fmtSize(total)} on this device` : 'Empty');
   });
 }
 
@@ -353,8 +429,9 @@ export async function saveToLibrary(name, bytes, extra = {}) {
     const vp = pg.getViewport({ scale: 0.25 });
     const c = document.createElement('canvas');
     c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
-    await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    await pg.render({ canvasContext: c.getContext('2d'), viewport: vp, background: '#fff' }).promise;
     thumb = c.toDataURL('image/jpeg', 0.6);
+    c.width = 0;
   } catch (_) { /* encrypted or broken */ }
   const rec = {
     id, name: name || 'document.pdf', size: bytes.byteLength, pages, thumb,
@@ -458,13 +535,13 @@ function askPin(hasPin, legacy) {
         <input id="vpin2" type="password" inputmode="numeric" maxlength="6" placeholder="••••"
           autocomplete="off" style="letter-spacing:8px;font-size:20px"></div>`}
       <p class="note" id="vpinErr" style="min-height:18px"></p>
-      ${hasPin ? '' : '<p class="note">Hidden files are encrypted with AES-256 using this PIN. Agar PIN bhool gaye to files recover nahi hongi — kahin yaad rakhna.</p>'}`);
+      ${hasPin ? '' : '<p class="note">Hidden files are encrypted with AES-256 using this PIN. If you forget the PIN the files cannot be recovered, so keep it somewhere safe.</p>'}`);
     const onBio = e => {
       if (!(e.detail && e.detail.ok)) return toast('Fingerprint cancelled');
       let ok = true;
       try { if (host && host.unlockVaultWithBiometric) ok = host.unlockVaultWithBiometric(); } catch (_) { ok = false; }
       if (ok) { finish(true); m.close(); }
-      else toast('Fingerprint unlock nahi hua — PIN try karo');
+      else toast('Fingerprint unlock failed — use your PIN');
     };
     if (bio) window.addEventListener('pdfmaster-biometric', onBio);
     const m = modal({
@@ -478,13 +555,13 @@ function askPin(hasPin, legacy) {
           label: hasPin ? 'Unlock' : 'Save PIN', primary: true,
           onClick: async b => {
             const v = $('#vpin', b).value.trim();
-            if (!/^\d{4,6}$/.test(v)) { $('#vpinErr', b).textContent = 'PIN 4–6 digits ka hona chahiye'; return true; }
+            if (!/^\d{4,6}$/.test(v)) { $('#vpinErr', b).textContent = 'The PIN must be 4–6 digits'; return true; }
             const nv = host && host.setupVault ? host : null;
             if (!hasPin) {
               const v2 = $('#vpin2', b).value.trim();
-              if (v !== v2) { $('#vpinErr', b).textContent = 'Dono PIN match nahi kar rahe'; return true; }
+              if (v !== v2) { $('#vpinErr', b).textContent = 'The two PINs do not match'; return true; }
               if (nv) {
-                if (!nv.setupVault(v)) { $('#vpinErr', b).textContent = 'PIN save nahi hua — "All files" access check karo'; return true; }
+                if (!nv.setupVault(v)) { $('#vpinErr', b).textContent = 'Could not save the PIN — check the “All files” permission'; return true; }
               } else {
                 localStorage.setItem('vaultPin', await sha256hex(v));
               }
@@ -501,7 +578,7 @@ function askPin(hasPin, legacy) {
               finish(true);
               return false;
             }
-            $('#vpinErr', b).textContent = 'Galat PIN — dobara try karo';
+            $('#vpinErr', b).textContent = 'Wrong PIN — try again';
             return true;
           },
         },
@@ -570,58 +647,83 @@ async function renderAbout() {
   const list = await allFiles().catch(() => []);
   const total = list.reduce((s, r) => s + (r.size || 0), 0);
   $('#aboutStorage').textContent = list.length
-    ? `${list.length} documents · ${fmtSize(total)} on this device`
+    ? `${list.length} document${list.length === 1 ? '' : 's'} · ${fmtSize(total)} on this device`
     : 'No documents yet';
 }
+/* ---------- themes ---------- */
+const PALETTES = {
+  paper:  { label: 'Paper',  dark: false, bg: '#f5f3ee', accent: '#d9480f' },
+  ocean:  { label: 'Ocean',  dark: false, bg: '#eef3f8', accent: '#0b6bcb' },
+  ink:    { label: 'Ink',    dark: true,  bg: '#121315', accent: '#f5b942' },
+  forest: { label: 'Forest', dark: true,  bg: '#0e1511', accent: '#5fd68a' },
+  amoled: { label: 'AMOLED', dark: true,  bg: '#000000', accent: '#4cc9f0' },
+};
+const currentPalette = () => document.documentElement.dataset.palette in PALETTES ? document.documentElement.dataset.palette : 'paper';
 function syncSwitches() {
-  const dark = (document.documentElement.dataset.theme || 'dark') !== 'light';
-  const solid = document.documentElement.dataset.glass === 'solid';
+  const dark = PALETTES[currentPalette()].dark;
   const reduced = document.documentElement.dataset.motion === 'reduced';
   $('#swTheme')?.classList.toggle('on', dark);
-  $('#swGlass')?.classList.toggle('on', solid);
   $('#swMotion')?.classList.toggle('on', reduced);
   $('#swTheme')?.setAttribute('aria-checked', String(dark));
-  $('#swGlass')?.setAttribute('aria-checked', String(solid));
   $('#swMotion')?.setAttribute('aria-checked', String(reduced));
+  $$('#themeGrid .theme-sw').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.p === currentPalette())));
 }
-function applyTheme(dark) {
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  localStorage.setItem('theme', dark ? 'dark' : 'light');
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#05060b' : '#eceff7');
+function applyPalette(name) {
+  const p = PALETTES[name] ? name : 'paper';
+  const root = document.documentElement;
+  root.dataset.palette = p;
+  root.dataset.theme = PALETTES[p].dark ? 'dark' : 'light';
+  try {
+    localStorage.setItem('palette', p);
+    localStorage.setItem(PALETTES[p].dark ? 'lastDark' : 'lastLight', p);
+  } catch (_) { }
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', PALETTES[p].bg);
   const btn = $('#btnTheme');
-  if (btn) btn.innerHTML = ic(dark ? 'moon' : 'sun', 20);
+  if (btn) btn.innerHTML = ic(PALETTES[p].dark ? 'sun' : 'moon', 20);
+  if (btn) btn.setAttribute('aria-label', PALETTES[p].dark ? 'Switch to light theme' : 'Switch to dark theme');
+  try {   // keep the Android status bar in step with the theme
+    const SB = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.StatusBar;
+    if (SB) { SB.setBackgroundColor({ color: PALETTES[p].bg }); SB.setStyle({ style: PALETTES[p].dark ? 'DARK' : 'LIGHT' }); }
+  } catch (_) { }
   syncSwitches();
+}
+function toggleDark() {
+  const dark = PALETTES[currentPalette()].dark;
+  const last = localStorage.getItem(dark ? 'lastLight' : 'lastDark');
+  applyPalette(PALETTES[last] && PALETTES[last].dark !== dark ? last : (dark ? 'paper' : 'ink'));
+}
+function buildThemeGrid() {
+  const g = $('#themeGrid');
+  if (!g) return;
+  g.innerHTML = '';
+  Object.entries(PALETTES).forEach(([id, p]) => {
+    const b = el('button', 'theme-sw', `<i style="background:${p.bg};--sw-accent:${p.accent}"></i>${p.label}`);
+    b.dataset.p = id;
+    b.setAttribute('aria-label', p.label + ' theme');
+    b.onclick = () => applyPalette(id);
+    g.appendChild(b);
+  });
 }
 
 /* ---------- boot ---------- */
-const savedTheme = localStorage.getItem('theme');
-if (savedTheme) document.documentElement.dataset.theme = savedTheme;
-if (localStorage.getItem('glass') === 'solid') document.documentElement.dataset.glass = 'solid';
 if (localStorage.getItem('motion') === 'reduced') document.documentElement.dataset.motion = 'reduced';
 
 function wire() {
   hydrateAll();
-  applyTheme((document.documentElement.dataset.theme || 'dark') !== 'light');
+  buildThemeGrid();
+  applyPalette(currentPalette());
 
   $$('[data-back]').forEach(b => b.onclick = goBack);
   $$('#tabbar button').forEach(b => b.onclick = () => {
     const go = b.dataset.go;
     if (go === 'scan') { openTool(TOOLS.find(t => t.id === 'scan')); return; }
-    showView(go);
-    if (go === 'files') renderFiles();
+    state.back = [];
+    showView(go, false);
   });
 
-  $('#btnTheme').onclick = () => {
-    applyTheme((document.documentElement.dataset.theme || 'dark') === 'light');
-  };
+  $('#btnTheme').onclick = toggleDark;
   $('#btnAbout').onclick = () => showView('about');
-  $('#swTheme').onclick = () => applyTheme((document.documentElement.dataset.theme || 'dark') === 'light');
-  $('#swGlass').onclick = () => {
-    const on = document.documentElement.dataset.glass === 'solid';
-    if (on) { delete document.documentElement.dataset.glass; localStorage.setItem('glass', 'clear'); }
-    else { document.documentElement.dataset.glass = 'solid'; localStorage.setItem('glass', 'solid'); }
-    syncSwitches();
-  };
+  $('#swTheme').onclick = toggleDark;
   $('#swMotion').onclick = () => {
     const on = document.documentElement.dataset.motion === 'reduced';
     if (on) { delete document.documentElement.dataset.motion; localStorage.setItem('motion', 'full'); }
@@ -646,6 +748,10 @@ function wire() {
     });
   };
 
+  $('#nameInput').oninput = e => {
+    localStorage.setItem('userName', e.target.value.slice(0, 24));
+    applyName();
+  };
   $('#btnOpenPdf').onclick = openFromDevice;
   $('#btnBrowse').onclick = browseDeviceStorage;
 
@@ -702,6 +808,7 @@ function wire() {
       const sheetEl = $('#readerSheet');
       if (ov && ov.classList.contains('open')) { document.getElementById('modalClose')?.click(); return; }
       if (sheetEl && sheetEl.classList.contains('open')) { document.getElementById('sheetClose')?.click(); return; }
+      if (state.view === 'reader' && readerChromeOpen()) return;
       if (state.view !== 'home') { goBack(); return; }
       AppPlugin.exitApp();
     });

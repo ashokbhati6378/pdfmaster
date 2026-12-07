@@ -3,6 +3,7 @@ import {
   $, el, toast, busy, modal, sheet, pickFile, fileBytes, saveBytes, saveBlob,
   PDFDocument, StandardFonts, rgb, degrees, pdfjs, renderPageCanvas,
   canvasToJpeg, canvasToPng, b64ToBytes, parseRange, kb, baseName, sleep, escapeHtml,
+  loadEditable, imageToJpeg, toWinAnsi, needsUnicode, freeCanvas, isEncrypted,
 } from './core.js';
 import { icon } from './icons.js';
 import { scannerTool } from './scanner.js';
@@ -13,15 +14,20 @@ function pickCard(root, { accept = 'application/pdf', multiple = false, hint = '
   const zone = el('div', 'dropzone', `<span class="dz-ico">${icon('folder', 20)}</span>
     <b>Select file${multiple ? 's' : ''}</b>${hint}`);
   const list = el('div', 'picklist');
-  const consume = files => {
+  const consume = async files => {
     list.innerHTML = '';
     (multiple ? files : [files[0]]).forEach(file => list.appendChild(el('div', 'pi',
-      `<span>📄</span><b>${file.name}</b><span class="muted">${kb(file.size)}</span>`)));
-    onChange && onChange(multiple ? [...files] : files.slice(0, 1));
+      `<span class="pi-ico">${icon('doc', 17)}</span><b>${escapeHtml(file.name)}</b><span class="muted">${kb(file.size)}</span>`)));
+    try { onChange && await onChange(multiple ? [...files] : files.slice(0, 1)); }
+    catch (e) {
+      console.error(e);
+      list.innerHTML = '';
+      toast(e && e.name === 'PasswordException' ? 'This PDF is password protected. Use Unlock PDF first.' : 'Cannot open this file: ' + (e && e.message || e));
+    }
   };
   zone.onclick = async () => {
     const f = await pickFile(accept, multiple);
-    if (!f) return;
+    if (!f || (multiple && !f.length)) return;
     consume(multiple ? f : [f]);
   };
   wrap.appendChild(zone);
@@ -54,6 +60,27 @@ async function finishPdf(bytes, name, open = true) {
 
 const outName = (f, suffix) => `${baseName(f?.name)}-${suffix}.pdf`;
 const A4 = [595.28, 841.89];
+
+/* Text the standard PDF fonts cannot draw (Hindi, Arabic, Chinese, emoji…) is
+   rendered with the device's own fonts and placed as a transparent image. */
+async function rasterText(text, size, color) {
+  const lines = String(text).split('\n');
+  const S = 3;                                   // oversample for crisp output
+  const c = document.createElement('canvas');
+  const g = c.getContext('2d');
+  const font = `${size * S}px system-ui, "Noto Sans", "Noto Sans Devanagari", sans-serif`;
+  g.font = font;
+  const wpx = Math.max(...lines.map(l => g.measureText(l).width)) + 4 * S;
+  const lh = size * 1.3 * S;
+  c.width = Math.ceil(wpx); c.height = Math.ceil(lh * lines.length + 4 * S);
+  const g2 = c.getContext('2d');
+  g2.font = font; g2.fillStyle = color; g2.textBaseline = 'top';
+  lines.forEach((l, i) => g2.fillText(l, 2 * S, i * lh + 2 * S));
+  const bytes = b64ToBytes(canvasToPng(c));
+  const out = { bytes, w: c.width / S, h: c.height / S };
+  freeCanvas(c);
+  return out;
+}
 
 /* ================= IMPORT / PRINT ================= */
 export async function importTool(root) {
@@ -98,15 +125,24 @@ export async function printTool(root) {
 export async function mergeTool(root) {
   const files = [];
   const wrap = el('div');
-  const zone = el('div', 'dropzone', '<b>Add PDFs</b>Tap to add files — order of selection = order in result');
+  const zone = el('div', 'dropzone', '<b>Add PDFs</b>Tap to add files, then use ↑ ↓ to set the order');
   const list = el('div', 'picklist');
   zone.onclick = async () => {
     const picked = await pickFile('application/pdf', true);
-    if (!picked) return;
-    picked.forEach(f => {
-      files.push(f);
-      const row = el('div', 'pi', `<span>📄</span><b>${f.name}</b><button>✕</button>`);
-      row.querySelector('button').onclick = () => { files.splice(files.indexOf(f), 1); row.remove(); };
+    if (!picked || !picked.length) return;
+    picked.forEach(f => files.push(f));
+    paint();
+  };
+  const paint = () => {
+    list.innerHTML = '';
+    files.forEach((f, i) => {
+      const row = el('div', 'pi', `<span class="pi-ico">${icon('doc', 17)}</span><b>${escapeHtml(f.name)}</b>
+        <button class="mini-btn" data-up aria-label="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button class="mini-btn" data-dn aria-label="Move down" ${i === files.length - 1 ? 'disabled' : ''}>↓</button>
+        <button class="mini-btn" data-rm aria-label="Remove">✕</button>`);
+      row.querySelector('[data-rm]').onclick = () => { files.splice(i, 1); paint(); };
+      row.querySelector('[data-up]').onclick = () => { [files[i - 1], files[i]] = [files[i], files[i - 1]]; paint(); };
+      row.querySelector('[data-dn]').onclick = () => { [files[i + 1], files[i]] = [files[i], files[i + 1]]; paint(); };
       list.appendChild(row);
     });
   };
@@ -119,7 +155,7 @@ export async function mergeTool(root) {
     try {
       const out = await PDFDocument.create();
       for (const f of files) {
-        const src = await PDFDocument.load(await fileBytes(f), { ignoreEncryption: true });
+        const src = await loadEditable(await fileBytes(f));
         const pages = await out.copyPages(src, src.getPageIndices());
         pages.forEach(p => out.addPage(p));
       }
@@ -148,7 +184,8 @@ export async function compressTool(root) {
     const q = +$('#cq', root).value;
     busy(true, 'Compressing…');
     try {
-      const src = await pdfjs.getDocument({ data: await fileBytes(file) }).promise;
+      const srcBytes = await fileBytes(file);
+      const src = await pdfjs.getDocument({ data: srcBytes }).promise;
       const out = await PDFDocument.create();
       const scale = q >= 0.9 ? 1.6 : q >= 0.7 ? 1.25 : q >= 0.5 ? 1.0 : 0.75;
       for (let i = 1; i <= src.numPages; i++) {
@@ -156,12 +193,17 @@ export async function compressTool(root) {
         const vp = page.getViewport({ scale: 1 });
         const c = await renderPageCanvas(src, i, scale);
         const img = await out.embedJpg(b64ToBytes(canvasToJpeg(c, q)));
+        freeCanvas(c);
         const p = out.addPage([vp.width, vp.height]);
         p.drawImage(img, { x: 0, y: 0, width: vp.width, height: vp.height });
         busy(true, `Compressing page ${i}/${src.numPages}…`);
       }
       const bytes = await out.save({ useObjectStreams: true });
       busy(false);
+      if (bytes.byteLength >= file.size) {
+        toast('This PDF is already well optimised — try a smaller quality setting.', 3800);
+        return;
+      }
       const saved = Math.max(0, 100 - (bytes.byteLength / file.size) * 100).toFixed(0);
       toast(`Compressed · ${kb(file.size)} → ${kb(bytes.byteLength)} (−${saved}%)`, 3500);
       await finishPdf(bytes, outName(file, 'compressed'));
@@ -181,12 +223,15 @@ export async function splitTool(root) {
     </select>`));
   root.appendChild(el('div', 'field', `<label>Ranges (e.g. 1-3,4-6,7-) or N</label>
     <input id="sr" type="text" value="1-2,3-" />`));
+  const sm = $('#sm', root), sr = $('#sr', root), srLabel = sr.previousElementSibling;
+  const defaults = { range: ['1-2,3-', 'Ranges (e.g. 1-3,4-6,7-)'], every: ['2', 'Pages per file'], all: ['', 'Nothing to enter — one file per page'] };
+  sm.onchange = () => { const [v, l] = defaults[sm.value]; sr.value = v; srLabel.textContent = l; sr.disabled = sm.value === 'all'; };
 
   toolbarBtn(root, 'Split PDF', async () => {
     if (!file) return toast('Pick a PDF first');
     busy(true, 'Splitting…');
     try {
-      const src = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
+      const src = await loadEditable(await fileBytes(file));
       const total = src.getPageCount();
       const mode = $('#sm', root).value;
       let parts = [];
@@ -225,7 +270,7 @@ export async function extractTool(root) {
     if (!file) return toast('Pick a PDF first');
     busy(true, 'Extracting…');
     try {
-      const src = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
+      const src = await loadEditable(await fileBytes(file));
       const pages = parseRange($('#pr', root).value, src.getPageCount());
       if (!pages.length) throw new Error('Empty range');
       const out = await PDFDocument.create();
@@ -260,7 +305,7 @@ export async function deletePagesTool(root) {
     if (!del.size) return toast('Select pages');
     busy(true, 'Deleting…');
     try {
-      const src = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
+      const src = await loadEditable(await fileBytes(file));
       const keep = src.getPageIndices().filter(i => !del.has(i + 1));
       if (!keep.length) throw new Error('Cannot delete every page');
       const out = await PDFDocument.create();
@@ -287,7 +332,7 @@ export async function reorderTool(root) {
     if (!file) return toast('Pick a PDF first');
     busy(true, 'Reordering…');
     try {
-      const src = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
+      const src = await loadEditable(await fileBytes(file));
       const order = $('#ord', root).value.split(',').map(s => parseInt(s.trim())).filter(n => n >= 1 && n <= src.getPageCount());
       if (!order.length) throw new Error('Invalid order');
       const out = await PDFDocument.create();
@@ -309,7 +354,7 @@ export async function rotateTool(root) {
     if (!file) return toast('Pick a PDF first');
     busy(true, 'Rotating…');
     try {
-      const src = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
+      const src = await loadEditable(await fileBytes(file));
       const angle = +$('#ra', root).value;
       const pages = parseRange($('#rp', root).value, src.getPageCount());
       const targets = pages.length ? pages : src.getPageIndices().map(i => i + 1);
@@ -338,12 +383,12 @@ export async function pageNumTool(root) {
     if (!file) return toast('Pick a PDF first');
     busy(true, 'Numbering…');
     try {
-      const doc = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
+      const doc = await loadEditable(await fileBytes(file));
       const font = await doc.embedFont(StandardFonts.Helvetica);
       const fmt = $('#pf', root).value, pos = $('#pp', root).value, start = +(($('#ps', root).value) || 1);
       const total = doc.getPageCount();
       doc.getPages().forEach((page, i) => {
-        const n = start + i;
+        const n = (Number.isFinite(start) ? start : 1) + i;
         const label = fmt === 'n' ? `${n}` : fmt === 'nx' ? `${n} / ${total}` :
           fmt === 'pn' ? `Page ${n}` : `Page ${n} of ${total}`;
         const size = 11, w = font.widthOfTextAtSize(label, size);
@@ -371,9 +416,11 @@ export async function watermarkTool(root) {
     if (!file) return toast('Pick a PDF first');
     busy(true, 'Watermarking…');
     try {
-      const doc = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
+      const doc = await loadEditable(await fileBytes(file));
       const font = await doc.embedFont(StandardFonts.HelveticaBold);
-      const text = $('#wt', root).value || 'DRAFT';
+      const conv = toWinAnsi($('#wt', root).value || 'DRAFT');
+      const text = conv.text.replace(/\s+/g, ' ').trim() || 'DRAFT';
+      if (conv.lost) toast('Some characters are not supported in watermarks and were replaced with “?”', 3500);
       const alpha = +$('#wo', root).value / 100;
       const angle = +$('#wa', root).value;
       doc.getPages().forEach(page => {
@@ -398,7 +445,7 @@ export async function metaTool(root) {
   pickCard(root, {
     onChange: async f => {
       file = f[0];
-      const d = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
+      const d = await loadEditable(await fileBytes(file));
       $('#mt', root).value = d.getTitle() || '';
       $('#ma', root).value = d.getAuthor() || '';
       $('#ms', root).value = d.getSubject() || '';
@@ -409,12 +456,16 @@ export async function metaTool(root) {
   root.appendChild(el('div', 'field', '<label>Subject</label><input id="ms" type="text">'));
   toolbarBtn(root, 'Save properties', async () => {
     if (!file) return toast('Pick a PDF first');
-    const d = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
+    let d;
+    try { d = await loadEditable(await fileBytes(file)); } catch (e) { return toast(e.message); }
     d.setTitle($('#mt', root).value);
-    d.setAuthor($('#ma', root).value || 'ASHOK BHATI');
+    d.setAuthor($('#ma', root).value);
     d.setSubject($('#ms', root).value);
-    d.setProducer('PDF Master by ASHOK BHATI');
-    await finishPdf(await d.save(), outName(file, 'meta'));
+    d.setProducer('PDF Master');
+    busy(true, 'Saving…');
+    try { await finishPdf(await d.save(), outName(file, 'meta')); }
+    catch (e) { toast(e.message); }
+    busy(false);
   });
 }
 
@@ -427,7 +478,7 @@ export async function img2pdfTool(root) {
     const fs = await pickFile('image/*', true);
     (Array.isArray(fs) ? fs : fs ? [fs] : []).forEach(f => {
       imgs.push(f);
-      const row = el('div', 'pi', `<span>🖼️</span><b>${f.name}</b><button>✕</button>`);
+      const row = el('div', 'pi', `<span class="pi-ico">${icon('image', 17)}</span><b>${escapeHtml(f.name)}</b><button class="mini-btn" aria-label="Remove">✕</button>`);
       row.querySelector('button').onclick = () => { imgs.splice(imgs.indexOf(f), 1); row.remove(); };
       list.appendChild(row);
     });
@@ -439,9 +490,9 @@ export async function img2pdfTool(root) {
     try {
       const doc = await PDFDocument.create();
       for (const f of imgs) {
-        const bytes = await fileBytes(f);
-        const img = /png$/i.test(f.type) ? await doc.embedPng(bytes) : await doc.embedJpg(bytes).catch(async () => doc.embedPng(bytes));
-        const page = doc.addPage(A4);
+        busy(true, `Adding ${imgs.indexOf(f) + 1}/${imgs.length}…`);
+        const img = await doc.embedJpg(await imageToJpeg(f));
+        const page = doc.addPage(img.width > img.height ? [A4[1], A4[0]] : A4);
         const { width, height } = page.getSize();
         const m = 24;
         const s = Math.min((width - m * 2) / img.width, (height - m * 2) / img.height);
@@ -463,13 +514,21 @@ export async function txt2pdfTool(root) {
     if (!file) return toast('Pick a text file');
     busy(true, 'Converting…');
     const text = await file.text();
-    const bytes = await textToPdf(text, baseName(file.name));
-    busy(false);
-    await finishPdf(bytes, outName(file, 'pdf'));
+    try {
+      const bytes = await textToPdf(text, baseName(file.name));
+      busy(false);
+      if (textToPdf.lastLossy) toast('Some characters (e.g. non-Latin scripts) are not supported and were replaced with “?”', 4200);
+      await finishPdf(bytes, outName(file, 'pdf'));
+    } catch (e) { busy(false); toast('Failed: ' + e.message); }
   });
 }
 
-export async function textToPdf(text, title = 'Document') {
+export async function textToPdf(input, title = 'Document') {
+  // input: plain string, or an array of { text, h } blocks (h = heading level 0-3)
+  const blocks = Array.isArray(input) ? input : String(input).split(/\r?\n/).map(t => ({ text: t, h: 0 }));
+  let lostChars = false;
+  const clean = t => { const r = toWinAnsi(t); if (r.lost) lostChars = true; return r.text.replace(/[\r\n]+/g, ' '); };
+  title = clean(title);
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -485,7 +544,16 @@ export async function textToPdf(text, title = 'Document') {
     y -= gap;
   };
   const wrap = (str, f, s) => {
-    const words = str.split(/\s+/), lines = [];
+    const words = [], lines = [];
+    // break words that are wider than the page so they never run off the edge
+    str.split(/\s+/).forEach(w => {
+      while (w && f.widthOfTextAtSize(w, s) > maxW) {
+        let n = w.length;
+        while (n > 1 && f.widthOfTextAtSize(w.slice(0, n), s) > maxW) n--;
+        words.push(w.slice(0, n)); w = w.slice(n);
+      }
+      if (w) words.push(w);
+    });
     let cur = '';
     for (const w of words) {
       const test = cur ? cur + ' ' + w : w;
@@ -497,11 +565,20 @@ export async function textToPdf(text, title = 'Document') {
   };
   wrap(title, bold, 20).forEach(l => write(l, bold, 20, 26));
   y -= 6;
-  text.split(/\r?\n/).forEach(para => {
-    if (!para.trim()) { y -= leading * 0.6; return; }
-    wrap(para, font, size).forEach(l => write(l, font, size));
-    y -= 3;
+  const HS = { 1: 18, 2: 15, 3: 13 };
+  blocks.forEach(b => {
+    const t = clean(b.text);
+    if (!t.trim()) { y -= leading * 0.6; return; }
+    if (b.h) {
+      y -= 6;
+      wrap(t, bold, HS[b.h] || 13).forEach(l => write(l, bold, HS[b.h] || 13, (HS[b.h] || 13) + 7));
+      y -= 2;
+    } else {
+      wrap(t, font, size).forEach(l => write(l, font, size));
+      y -= 3;
+    }
   });
+  textToPdf.lastLossy = lostChars;
   return await doc.save();
 }
 
@@ -517,18 +594,25 @@ export async function docx2pdfTool(root) {
       const div = document.createElement('div');
       div.innerHTML = res.value;
       const blocks = [];
-      div.childNodes.forEach(n => {
+      const clean = t => t.replace(/\s+/g, ' ').trim();
+      const walk = n => {
         if (n.nodeType !== 1) return;
         const tag = n.tagName.toLowerCase();
-        blocks.push({
-          text: n.textContent.replace(/\s+/g, ' ').trim(),
-          h: tag === 'h1' ? 1 : tag === 'h2' ? 2 : tag === 'h3' ? 3 : 0,
-        });
-      });
-      const text = blocks.map(b => (b.h ? '#'.repeat(b.h) + ' ' + b.text : b.text)).join('\n');
+        if (tag === 'ul' || tag === 'ol') {
+          [...n.children].forEach((li, i) => blocks.push({ text: (tag === 'ol' ? `${i + 1}. ` : '\u2022 ') + clean(li.textContent), h: 0 }));
+        } else if (tag === 'table') {
+          n.querySelectorAll('tr').forEach(tr => blocks.push({ text: [...tr.children].map(c => clean(c.textContent)).join('  |  '), h: 0 }));
+        } else if (/^h[1-6]$/.test(tag)) {
+          blocks.push({ text: clean(n.textContent), h: Math.min(3, +tag[1]) });
+        } else if (tag === 'p' || !n.children.length) {
+          blocks.push({ text: clean(n.textContent), h: 0 });
+        } else { [...n.children].forEach(walk); }
+      };
+      [...div.children].forEach(walk);
       busy(true, 'Laying out PDF…');
-      const bytes = await textToPdf(text, baseName(file.name));
+      const bytes = await textToPdf(blocks, baseName(file.name));
       busy(false);
+      if (textToPdf.lastLossy) toast('Some characters are not supported and were replaced with “?”', 4200);
       await finishPdf(bytes, outName(file, 'from-docx'));
     } catch (e) { busy(false); toast('Failed: ' + e.message); }
   });
@@ -568,16 +652,25 @@ export async function pdf2jpgTool(root) {
 async function pageTextLines(doc, n) {
   const page = await doc.getPage(n);
   const tc = await page.getTextContent();
-  const rows = new Map();
+  const rows = [];                       // [{ y, items }] — items within 3pt share a line
   tc.items.forEach(it => {
-    if (!it.str) return;
-    const y = Math.round(it.transform[5]);
-    if (!rows.has(y)) rows.set(y, []);
-    rows.get(y).push({ x: it.transform[4], s: it.str });
+    if (!it.str || !it.str.trim() && !it.str.length) return;
+    const y = it.transform[5];
+    let row = rows.find(r => Math.abs(r.y - y) <= 3);
+    if (!row) { row = { y, items: [] }; rows.push(row); }
+    row.items.push({ x: it.transform[4], w: it.width || 0, s: it.str, size: Math.abs(it.transform[0]) || 10 });
   });
-  return [...rows.entries()].sort((a, b) => b[0] - a[0])
-    .map(([, items]) => items.sort((a, b) => a.x - b.x).map(i => i.s).join('').replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
+  return rows.sort((a, b) => b.y - a.y).map(r => {
+    const items = r.items.sort((a, b) => a.x - b.x);
+    let line = '', prevEnd = null;
+    items.forEach(i => {
+      // runs are often split per word with no space item between them
+      if (prevEnd != null && i.x - prevEnd > i.size * 0.18 && !/^\s/.test(i.s) && !/\s$/.test(line)) line += ' ';
+      line += i.s;
+      prevEnd = i.x + i.w;
+    });
+    return line.replace(/\s+/g, ' ').trim();
+  }).filter(Boolean);
 }
 
 export async function pdf2textTool(root) {
@@ -646,41 +739,48 @@ export async function pdf2wordTool(root) {
 export async function unlockTool(root) {
   let file;
   pickCard(root, { onChange: f => (file = f[0]) });
-  root.appendChild(el('p', 'note', 'Removes copy/print restrictions and owner passwords. If the file opens with a real password, you will be asked for it.'));
+  root.appendChild(el('p', 'note', 'Removes copy/print restrictions and passwords. Password-protected files are re-created from page images, so their text is no longer selectable.'));
   toolbarBtn(root, 'Unlock PDF', async () => {
     if (!file) return toast('Pick a PDF first');
     busy(true, 'Unlocking…');
     try {
       const bytes = await fileBytes(file);
-      try {
-        const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-        const out = await doc.save();
+      if (!isEncrypted(bytes)) {
         busy(false);
-        await finishPdf(out, outName(file, 'unlocked'));
-      } catch (e) {
-        // encrypted with user password → rasterise
-        const pw = await askPassword();
-        if (pw == null) { busy(false); return; }
-        const doc = await pdfjs.getDocument({ data: bytes, password: pw }).promise;
-        const out = await PDFDocument.create();
-        for (let i = 1; i <= doc.numPages; i++) {
-          const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
-          const c = await renderPageCanvas(doc, i, 1.6);
-          const img = await out.embedJpg(b64ToBytes(canvasToJpeg(c, 0.85)));
-          const p = out.addPage([vp.width, vp.height]);
-          p.drawImage(img, { x: 0, y: 0, width: vp.width, height: vp.height });
-          busy(true, `Decrypting page ${i}/${doc.numPages}…`);
-        }
-        busy(false);
-        await finishPdf(await out.save(), outName(file, 'unlocked'));
+        return toast('This PDF is not protected — nothing to unlock.');
       }
+      let doc, pw;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try { doc = await pdfjs.getDocument({ data: bytes.slice(0), password: pw }).promise; break; }
+        catch (e) {
+          if (!e || e.name !== 'PasswordException') throw e;
+          busy(false);
+          pw = await askPassword(attempt > 0);
+          if (pw == null) return;
+          busy(true, 'Unlocking…');
+        }
+      }
+      if (!doc) throw new Error('Wrong password');
+      const out = await PDFDocument.create();
+      for (let i = 1; i <= doc.numPages; i++) {
+        busy(true, `Decrypting page ${i}/${doc.numPages}…`);
+        const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
+        const c = await renderPageCanvas(doc, i, 2);
+        const img = await out.embedJpg(b64ToBytes(canvasToJpeg(c, 0.88)));
+        freeCanvas(c);
+        const p = out.addPage([vp.width, vp.height]);
+        p.drawImage(img, { x: 0, y: 0, width: vp.width, height: vp.height });
+      }
+      busy(false);
+      await finishPdf(await out.save(), outName(file, 'unlocked'));
     } catch (e) { busy(false); toast('Could not unlock: ' + e.message); }
   });
 }
 
-function askPassword() {
+function askPassword(wrong) {
   return new Promise(res => {
-    const body = el('div', '<div class="field"><label>PDF password</label><input id="pw" type="password"></div>');
+    const body = el('div', '', `<div class="field"><label>PDF password</label><input id="pw" type="password"></div>
+      <p class="note" style="color:var(--danger)">${wrong ? 'Wrong password — try again.' : ''}</p>`);
     const m = modal({
       title: 'Password required',
       body,
@@ -715,12 +815,17 @@ export async function lockTool(root) {
     try {
       const PDFLibEnc = await loadEncryptLib();
       const bytes = await fileBytes(file);
-      const doc = await PDFLibEnc.PDFDocument.load(bytes, { ignoreEncryption: true });
+      if (isEncrypted(bytes)) throw new Error('This PDF is already password protected.');
+      const doc = await PDFLibEnc.PDFDocument.load(bytes);
       doc.encrypt({ userPassword: pw, ownerPassword: pw });
       const out = await doc.save();
       busy(false);
-      await finishPdf(out, outName(file, 'locked'));
-      toast('Locked with AES-256 · ' + (baseName(file.name) + '-locked.pdf'));
+      const name = outName(file, 'locked');
+      // keep it in the library and export a copy; do not auto-open (it now needs the password)
+      const { saveToLibrary } = await import('./app.js');
+      await saveToLibrary(name, out);
+      saveBytes(out, name);
+      toast('Locked with AES-256 · ' + name, 3200);
     } catch (e) {
       busy(false);
       console.error(e);
@@ -971,15 +1076,21 @@ export async function addTextTool(root) {
     if (!st.pos) return toast('Tap the page to place the text');
     busy(true, 'Writing…');
     try {
-      const doc = await PDFDocument.load(await fileBytes(st.file), { ignoreEncryption: true });
+      const doc = await loadEditable(await fileBytes(st.file));
       const page = doc.getPage(st.pageNo - 1);
       const { width, height } = page.getSize();
       const hex = $('#tc', root).value;
       const col = rgb(parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255);
       const text = $('#tx', root).value || 'Text';
       const size = +$('#ts', root).value || 20;
-      const font = await doc.embedFont(StandardFonts.Helvetica);
-      page.drawText(text, { x: st.pos.x * width, y: height - st.pos.y * height - size * 0.8, size, font, color: col });
+      if (needsUnicode(text)) {
+        const png = await rasterText(text, size, hex);
+        const emb = await doc.embedPng(png.bytes);
+        page.drawImage(emb, { x: st.pos.x * width, y: height - st.pos.y * height - png.h, width: png.w, height: png.h });
+      } else {
+        const font = await doc.embedFont(StandardFonts.Helvetica);
+        page.drawText(toWinAnsi(text).text, { x: st.pos.x * width, y: height - st.pos.y * height - size * 0.8, size, font, color: col });
+      }
       busy(false);
       await finishPdf(await doc.save(), outName(st.file, 'text'));
     } catch (e) { busy(false); toast(e.message); }
@@ -1022,7 +1133,7 @@ export async function signTool(root) {
     if (!st.pos) return toast('Tap the page to place the signature');
     busy(true, 'Signing…');
     try {
-      const doc = await PDFDocument.load(await fileBytes(st.file), { ignoreEncryption: true });
+      const doc = await loadEditable(await fileBytes(st.file));
       const page = doc.getPage(st.pageNo - 1);
       const { width, height } = page.getSize();
       const png = await doc.embedPng(b64ToBytes(canvasToPng(canvas)));
@@ -1040,70 +1151,115 @@ export async function signTool(root) {
 }
 
 export async function doodleTool(root) {
-  let file, doc, pageNo = 1, canvas, ctx, base;
+  let file, doc, pageNo = 1, ink = null, inkCtx = null;
+  let strokes = [];                       // per-page stroke lists are kept so pages can be revisited
+  const pages = new Map();                // pageNo -> strokes[]
   const holder = el('div', '');
-  holder.style.cssText = 'position:relative;margin:10px 0;background:#fff;border-radius:10px;overflow:hidden';
+  holder.style.cssText = 'position:relative;margin:10px 0;background:#fff;border-radius:10px;overflow:hidden;touch-action:none';
   pickCard(root, {
     onChange: async f => {
       file = f[0];
       doc = await pdfjs.getDocument({ data: await fileBytes(file) }).promise;
-      if (!holder.parentNode) root.appendChild(holder);
+      pages.clear(); pageNo = 1;
+      if (!holder.parentNode) root.insertBefore(holder, pickAnchor);
       await draw();
     },
   });
-  root.appendChild(el('div', 'field', `<label>Page</label><input id="dpn" type="number" min="1" value="1">`));
+  const pickAnchor = el('div');            // keeps the preview right under the file picker
+  root.appendChild(pickAnchor);
+  const nav = el('div', 'row');
+  nav.style.cssText = 'align-items:center;gap:6px;margin:8px 0';
+  const pPrev = el('button', 'ghost', '‹'), pNext = el('button', 'ghost', '›');
+  const pLabel = el('b', '', 'Page 1');
+  pLabel.style.cssText = 'flex:1;text-align:center';
+  [pPrev, pLabel, pNext].forEach(n => { if (n !== pLabel) n.style.flex = '0 0 auto'; nav.appendChild(n); });
+  root.appendChild(nav);
+  pPrev.onclick = () => { if (doc && pageNo > 1) { pageNo--; draw(); } };
+  pNext.onclick = () => { if (doc && pageNo < doc.numPages) { pageNo++; draw(); } };
+
   const doodleRow = el('div', 'row');
   doodleRow.appendChild(el('div', 'field', `<label>Colour</label><input id="dc" type="color" value="#e11d48">`));
+  doodleRow.appendChild(el('div', 'field', `<label>Pen size</label><input id="dw" type="range" min="1" max="14" value="3">`));
   root.appendChild(doodleRow);
-  root.appendChild(el('div', 'field', `<label>Pen size</label><input id="dw" type="range" min="1" max="12" value="3">`));
   const btns = el('div', 'row');
-  const undo = el('button', 'link', 'Undo');
-  const clear = el('button', 'link', 'Clear');
+  const undo = el('button', 'ghost', 'Undo');
+  const clear = el('button', 'ghost', 'Clear page');
   btns.append(undo, clear);
   root.appendChild(btns);
 
+  const repaint = () => {
+    if (!inkCtx) return;
+    inkCtx.clearRect(0, 0, ink.width, ink.height);
+    strokes.forEach(st => {
+      inkCtx.strokeStyle = st.color; inkCtx.lineWidth = st.w * ink.width / 340;
+      inkCtx.lineCap = inkCtx.lineJoin = 'round';
+      inkCtx.beginPath();
+      st.pts.forEach((p, i) => { const X = p.x * ink.width, Y = p.y * ink.height; i ? inkCtx.lineTo(X, Y) : inkCtx.moveTo(X, Y); });
+      if (st.pts.length === 1) inkCtx.lineTo(st.pts[0].x * ink.width + 0.1, st.pts[0].y * ink.height);
+      inkCtx.stroke();
+    });
+  };
+
   async function draw() {
     if (!doc) return;
-    pageNo = Math.max(1, Math.min(+($('#dpn', root)?.value || 1) || pageNo, doc.numPages));
+    pageNo = Math.max(1, Math.min(pageNo, doc.numPages));
+    pLabel.textContent = `Page ${pageNo} / ${doc.numPages}`;
+    strokes = pages.get(pageNo) || [];
+    pages.set(pageNo, strokes);
     const vp = (await doc.getPage(pageNo)).getViewport({ scale: 1 });
-    const targetW = Math.min(root.clientWidth || 340, 420);
-    canvas = await renderPageCanvas(doc, pageNo, targetW / vp.width);
-    canvas.style.width = '100%'; canvas.style.display = 'block';
-    holder.innerHTML = ''; holder.appendChild(canvas);
-    ctx = canvas.getContext('2d');
-    base = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    let drawing = false, last = null;
-    canvas.onpointerdown = e => {
-      drawing = true;
-      const r = canvas.getBoundingClientRect();
-      last = { x: (e.clientX - r.left) / r.width * canvas.width, y: (e.clientY - r.top) / r.height * canvas.height };
+    const cssW = Math.min(holder.clientWidth || root.clientWidth || 340, 520);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const view = await renderPageCanvas(doc, pageNo, (cssW / vp.width) * dpr);
+    view.style.cssText = 'width:100%;display:block';
+    // transparent ink layer on top — only this layer is saved into the PDF, so the page stays sharp
+    ink = document.createElement('canvas');
+    ink.width = 1400; ink.height = Math.round(1400 * vp.height / vp.width);
+    ink.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair';
+    inkCtx = ink.getContext('2d');
+    holder.innerHTML = ''; holder.append(view, ink);
+    repaint();
+    let cur = null;
+    const pt = e => {
+      const r = ink.getBoundingClientRect();
+      return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) };
     };
-    canvas.onpointermove = e => {
-      if (!drawing) return;
-      const r = canvas.getBoundingClientRect();
-      const p = { x: (e.clientX - r.left) / r.width * canvas.width, y: (e.clientY - r.top) / r.height * canvas.height };
-      ctx.strokeStyle = $('#dc', root).value;
-      ctx.lineWidth = +$('#dw', root).value * (canvas.width / 340);
-      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke();
-      last = p;
+    ink.onpointerdown = e => {
+      try { ink.setPointerCapture(e.pointerId); } catch (_) { }
+      cur = { color: $('#dc', root).value, w: +$('#dw', root).value, pts: [pt(e)] };
+      strokes.push(cur); repaint(); e.preventDefault();
     };
-    canvas.onpointerup = () => { drawing = false; };
-    canvas.onpointerleave = () => { drawing = false; };
+    ink.onpointermove = e => { if (cur) { cur.pts.push(pt(e)); repaint(); } };
+    ink.onpointerup = ink.onpointercancel = () => { cur = null; };
   }
-  $('#dpn', root).onchange = draw;
-  undo.onclick = () => ctx && base && ctx.putImageData(base, 0, 0);
-  clear.onclick = undo.onclick;
+  undo.onclick = () => { if (!strokes.length) return toast('Nothing to undo'); strokes.pop(); repaint(); };
+  clear.onclick = () => { strokes.length = 0; repaint(); };
 
   toolbarBtn(root, 'Save drawing into PDF', async () => {
-    if (!file || !canvas) return toast('Pick a PDF first');
+    if (!file || !doc) return toast('Pick a PDF first');
+    const marked = [...pages.entries()].filter(([, st]) => st.length);
+    if (!marked.length) return toast('Draw something first');
     busy(true, 'Saving…');
     try {
-      const docLib = await PDFDocument.load(await fileBytes(file), { ignoreEncryption: true });
-      const page = docLib.getPage(pageNo - 1);
-      const { width, height } = page.getSize();
-      const png = await docLib.embedPng(b64ToBytes(canvasToPng(canvas)));
-      page.drawImage(png, { x: 0, y: 0, width, height });
+      const docLib = await loadEditable(await fileBytes(file));
+      for (const [n, st] of marked) {
+        const page = docLib.getPage(n - 1);
+        const { width, height } = page.getSize();
+        const vp = (await doc.getPage(n)).getViewport({ scale: 1 });
+        const layer = document.createElement('canvas');
+        layer.width = 2000; layer.height = Math.round(2000 * vp.height / vp.width);
+        const g = layer.getContext('2d');
+        g.lineCap = g.lineJoin = 'round';
+        st.forEach(s0 => {
+          g.strokeStyle = s0.color; g.lineWidth = s0.w * layer.width / 340;
+          g.beginPath();
+          s0.pts.forEach((p, i) => { const X = p.x * layer.width, Y = p.y * layer.height; i ? g.lineTo(X, Y) : g.moveTo(X, Y); });
+          if (s0.pts.length === 1) g.lineTo(s0.pts[0].x * layer.width + 0.1, s0.pts[0].y * layer.height);
+          g.stroke();
+        });
+        const png = await docLib.embedPng(b64ToBytes(canvasToPng(layer)));
+        freeCanvas(layer);
+        page.drawImage(png, { x: 0, y: 0, width, height });
+      }
       busy(false);
       await finishPdf(await docLib.save(), outName(file, 'doodle'));
     } catch (e) { busy(false); toast(e.message); }
@@ -1274,7 +1430,7 @@ export async function scanTool(root) {
 }
 
 export async function idCardTool(root) {
-  root.appendChild(el('p', 'note', 'Capture the front and back of an ID card. Both sides are placed on one A4 page at natural size.'));
+  root.appendChild(el('p', 'note', 'Capture the front and back of an ID card. Both sides are placed on one A4 page.'));
   const slots = [null, null];
   const wrap = el('div', 'row');
   [0, 1].forEach(i => {
@@ -1305,9 +1461,7 @@ export async function idCardTool(root) {
       y -= 40;
       for (const f of slots) {
         if (!f) continue;
-        const b = await fileBytes(f);
-        const isPng = /png$/i.test(f.type);
-        const img = isPng ? await doc.embedPng(b) : await doc.embedJpg(b).catch(async () => doc.embedPng(b));
+        const img = await doc.embedJpg(await imageToJpeg(f, { maxSide: 2400 }));
         const maxW = width - 100, maxH = height / 3;
         const s = Math.min(maxW / img.width, maxH / img.height);
         page.drawImage(img, { x: 50, y: y - img.height * s, width: img.width * s, height: img.height * s });
@@ -1455,11 +1609,19 @@ function hexRgb(hex) {
 }
 
 function fileToDataUrl(file) {
-  return new Promise((res, rej) => {
-    const r = new FileReader();
-    r.onload = () => res(String(r.result));
-    r.onerror = rej;
-    r.readAsDataURL(file);
+  // PNG stays lossless (keeps transparency); everything else becomes an upright JPEG.
+  if (/png$/i.test(file.type || '')) {
+    return new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result));
+      r.onerror = rej;
+      r.readAsDataURL(file);
+    });
+  }
+  return imageToJpeg(file, { maxSide: 2000 }).then(bytes => {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return 'data:image/jpeg;base64,' + btoa(bin);
   });
 }
 
@@ -1546,7 +1708,7 @@ export async function editTool(root, ctx) {
     if (!bytes) return toast('Pick a PDF first');
     busy(true, 'Working…');
     try {
-      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const doc = await loadEditable(bytes);
       fn(doc);
       bytes = new Uint8Array(await doc.save());
       if (anns.length) { anns.length = 0; toast('Annotations cleared after page change'); }
@@ -1572,7 +1734,8 @@ export async function editTool(root, ctx) {
     anns.filter(a => a.page === pageNo).forEach(a => {
       if (a.type === 'text') {
         const d = el('div', '', escapeHtml(a.text).replace(/\n/g, '<br>'));
-        d.style.cssText = `position:absolute;left:${a.x * 100}%;top:${a.y * 100}%;transform:translate(0,-50%);font:${a.size}px/1.2 system-ui,sans-serif;color:${a.color};white-space:nowrap;pointer-events:none`;
+        const k = (stage.clientWidth || c.clientWidth || vp.width) / vp.width;   // preview px per PDF point
+        d.style.cssText = `position:absolute;left:${a.x * 100}%;top:${a.y * 100}%;transform:translate(0,-50%);font:${a.size * k}px/1.2 system-ui,sans-serif;color:${a.color};white-space:nowrap;pointer-events:none`;
         layer.appendChild(d);
       } else if (a.type === 'highlight') {
         const d = el('div');
@@ -1730,7 +1893,7 @@ export async function editTool(root, ctx) {
     if (!bytes) return toast('Pick a PDF first');
     busy(true, 'Saving…');
     try {
-      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const doc = await loadEditable(bytes);
       const font = await doc.embedFont(StandardFonts.Helvetica);
       for (const a of anns) {
         const page = doc.getPage(a.page - 1);
@@ -1738,9 +1901,15 @@ export async function editTool(root, ctx) {
         const px = a.x * width, py = height - a.y * height;
         if (a.type === 'text') {
           const size = a.size || 18;
-          String(a.text).split('\n').forEach((ln, i) => {
-            page.drawText(ln, { x: px, y: py - size * (0.85 + i * 1.25), size, font, color: hexRgb(a.color) });
-          });
+          if (needsUnicode(a.text)) {
+            const r = await rasterText(a.text, size, a.color);
+            const emb = await doc.embedPng(r.bytes);
+            page.drawImage(emb, { x: px, y: py - r.h / 2 - 0, width: r.w, height: r.h });
+          } else {
+            toWinAnsi(a.text).text.split('\n').forEach((ln, i) => {
+              page.drawText(ln, { x: px, y: py - size * (0.85 + i * 1.25), size, font, color: hexRgb(a.color) });
+            });
+          }
         } else if (a.type === 'image') {
           const b = b64ToBytes(String(a.dataUrl).split(',')[1]);
           const img = /^data:image\/png/i.test(a.dataUrl) ? await doc.embedPng(b) : await doc.embedJpg(b);

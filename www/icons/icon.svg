@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".07"/><stop offset="1" stop-color="#000" stop-opacity=".18"/></linearGradient></defs>
+  <rect width="512" height="512" rx="112" fill="#1f2a37"/>
+  <rect width="512" height="512" rx="112" fill="url(#g)"/>
+  <!-- back page -->
+  <rect x="150" y="104" width="206" height="286" rx="22" fill="#8fa3b8" transform="rotate(-7 253 247)"/>
+  <!-- front page with folded corner -->
+  <path d="M168 112h126l70 70v200a24 24 0 0 1-24 24H168a24 24 0 0 1-24-24V136a24 24 0 0 1 24-24z" fill="#f7f3ea"/>
+  <path d="M294 112l70 70h-46a24 24 0 0 1-24-24z" fill="#d6cfbf"/>
+  <!-- text lines -->
+  <rect x="180" y="226" width="140" height="16" rx="8" fill="#c8c0ae"/>
+  <rect x="180" y="266" width="164" height="16" rx="8" fill="#c8c0ae"/>
+  <rect x="180" y="306" width="104" height="16" rx="8" fill="#c8c0ae"/>
+  <!-- bookmark ribbon -->
+  <path d="M206 112h56v128l-28-20-28 20z" fill="#e8590c"/>
+</svg>
