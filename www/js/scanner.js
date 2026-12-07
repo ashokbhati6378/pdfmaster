@@ -10,6 +10,10 @@ const tick = (ms = 30) => new Promise(r => setTimeout(r, ms));
 
 /* ---------- image loading ---------- */
 async function loadBitmap(src) {
+  if (!src) throw new Error('No image');
+  // Already a drawable canvas/image/bitmap
+  if (src instanceof HTMLCanvasElement || src instanceof HTMLImageElement) return src;
+  if (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap) return src;
   if (src && (src instanceof Blob)) {
     try { return await createImageBitmap(src); } catch (_) { /* fall through */ }
   }
@@ -394,15 +398,16 @@ function rotateCanvas(src, deg) {
   return c;
 }
 
-function renderPage(p) {
-  const c = applyFilter(scaledCanvas(p.canvas, MAX_SIDE), p.filter);
+async function renderPage(p) {
+  const bmp = await loadBitmap(p.dataUrl);
+  const c = applyFilter(scaledCanvas(bmp, MAX_SIDE), p.filter);
   return applyAdjust(c, p.bright, p.contrast);
 }
 
 async function buildPdf(pages) {
   const doc = await PDFDocument.create();
   for (const p of pages) {
-    const c = renderPage(p);
+    const c = await renderPage(p);
     const img = (p.filter === 'bw' && !p.bright && !p.contrast)
       ? await doc.embedPng(b64ToBytes(canvasToPng(c)))
       : await doc.embedJpg(b64ToBytes(canvasToJpeg(c, JPEG_Q)));
@@ -462,8 +467,13 @@ export async function scannerTool(root, opts = {}) {
   };
   const doneEditing = () => { editing = false; editNext(); };
 
-  function thumbOf(p) {
-    const c = applyFilter(scaledCanvas(p.canvas, 240), p.filter);
+  // Pages are stored as compressed JPEG data URLs, not live canvases: a
+  // 12-page scan would otherwise hold >150 MB of pixels and crash the WebView.
+  const encodePage = canvas => canvas.toDataURL('image/jpeg', 0.86);
+
+  async function thumbOf(p) {
+    const bmp = await loadBitmap(p.dataUrl);
+    const c = applyFilter(scaledCanvas(bmp, 240), p.filter);
     return applyAdjust(c, p.bright, p.contrast).toDataURL('image/jpeg', 0.55);
   }
 
@@ -489,9 +499,14 @@ export async function scannerTool(root, opts = {}) {
       left.onclick = () => { [pages[i - 1], pages[i]] = [pages[i], pages[i - 1]]; renderList(); };
       const rot = el('button', 'mini-btn', '⟳');
       rot.onclick = async () => {
+        busy(true, 'Ghum raha hai…');
         await tick();
-        p.canvas = rotateCanvas(p.canvas, 90);
-        p.thumb = thumbOf(p);
+        try {
+          const bmp = await loadBitmap(p.dataUrl);
+          p.dataUrl = encodePage(rotateCanvas(scaledCanvas(bmp, MAX_SIDE), 90));
+          p.thumb = await thumbOf(p);
+        } catch (_) { toast('Rotate nahi hua'); }
+        busy(false);
         renderList();
       };
       const right = el('button', 'mini-btn', '▶');
@@ -501,10 +516,21 @@ export async function scannerTool(root, opts = {}) {
       edit.onclick = async () => {
         busy(true, 'Khol raha hai…');
         await tick();
-        const bmp = await loadBitmap(p.canvas);
-        draft = { bmp, corners: detectCorners(bmp), filter: p.filter, bright: p.bright || 0, contrast: p.contrast || 0, mode: 'crop', replacing: i };
-        busy(false);
-        renderDraft();
+        try {
+          const bmp = await loadBitmap(p.dataUrl);
+          draft = {
+            bmp,
+            // Editing keeps the whole already-cropped page; re-detecting edges
+            // here would crop the page a second time.
+            corners: [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
+            filter: p.filter, bright: p.bright || 0, contrast: p.contrast || 0, mode: 'crop', replacing: i,
+          };
+          busy(false);
+          renderDraft();
+        } catch (e) {
+          busy(false);
+          toast('Page khol nahi paye');
+        }
       };
       tools.append(left, rot, right, edit);
       box.append(im, tag, del, tools);
@@ -676,9 +702,8 @@ export async function scannerTool(root, opts = {}) {
     pv.style.cssText = 'border-radius:12px;overflow:hidden;background:#fff';
     stage.appendChild(pv);
 
-    const base = scaledCanvas(warped, 820);
-    applyFilter(base, draft.filter);
-    let adjusted = base;
+    let base = null;
+    let adjusted = null;
     const showAdjusted = () => {
       adjusted = applyAdjust(base, draft.bright, draft.contrast);
       const out = el('canvas');
@@ -688,7 +713,14 @@ export async function scannerTool(root, opts = {}) {
       pv.innerHTML = '';
       pv.appendChild(out);
     };
-    showAdjusted();
+    // Always filter a fresh copy: filtering the same canvas twice stacks looks.
+    const rebuild = filter => {
+      if (filter) draft.filter = filter;
+      base = scaledCanvas(warped, 820);
+      applyFilter(base, draft.filter);
+      showAdjusted();
+    };
+    rebuild();
 
     const strip = el('div');
     strip.style.cssText = 'display:flex;gap:8px;overflow-x:auto;padding:4px 0 8px';
@@ -704,9 +736,7 @@ export async function scannerTool(root, opts = {}) {
       im.src = t.toDataURL('image/jpeg', 0.6);
       cell.append(im, cap);
       cell.onclick = () => {
-        draft.filter = id;
-        applyFilter(base, id);
-        showAdjusted();
+        rebuild(id);
         filterThumbs.forEach((c, k) => { c.style.borderColor = FILTERS[k][0] === id ? 'var(--accent)' : 'transparent'; });
       };
       if (draft.filter === id) cell.style.borderColor = 'var(--accent)';
@@ -744,14 +774,19 @@ export async function scannerTool(root, opts = {}) {
     add.onclick = async () => {
       busy(true, 'Page tayar ho raha hai…');
       await tick();
-      const page = { canvas: warped, filter: draft.filter, bright: draft.bright || 0, contrast: draft.contrast || 0 };
-      page.thumb = thumbOf(page);
-      if (typeof draft.replacing === 'number') pages[draft.replacing] = page;
-      else pages.push(page);
-      draft = null;
-      busy(false);
-      renderList();
-      doneEditing();
+      try {
+        const page = { dataUrl: encodePage(warped), filter: draft.filter, bright: draft.bright || 0, contrast: draft.contrast || 0 };
+        page.thumb = await thumbOf(page);
+        if (typeof draft.replacing === 'number') pages[draft.replacing] = page;
+        else pages.push(page);
+        draft = null;
+        busy(false);
+        renderList();
+        doneEditing();
+      } catch (e) {
+        busy(false);
+        toast(e.message || String(e));
+      }
     };
     row.append(back, prev, add);
     wrap.appendChild(row);

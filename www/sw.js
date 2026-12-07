@@ -4,7 +4,7 @@
  * stale-while-revalidate pass for the app shell so updates land on the
  * next visit. Bump VERSION whenever you deploy changed files.
  */
-const VERSION = 'v10';
+const VERSION = 'v11';
 const CACHE_NAME = `pdfmaster-${VERSION}`;
 
 const CORE_ASSETS = [
