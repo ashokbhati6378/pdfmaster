@@ -4,7 +4,7 @@
  * stale-while-revalidate pass for the app shell so updates land on the
  * next visit. Bump VERSION whenever you deploy changed files.
  */
-const VERSION = 'v12';
+const VERSION = 'v13';
 const CACHE_NAME = `pdfmaster-${VERSION}`;
 
 const CORE_ASSETS = [
@@ -87,36 +87,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (request.mode === 'navigate') {
-    // Start the revalidation immediately and extend the event lifetime so it
-    // completes even when the cached shell is returned right away.
-    const revalidate = fetch(request)
-      .then(async (response) => {
-        if (response && response.ok) {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put(request, response.clone());
-        }
-        return response;
-      })
-      .catch(() => undefined);
-
-    event.waitUntil(revalidate);
-
+  // App shell is always fetched fresh (it is served from the APK itself, so
+  // this is instant) and only falls back to the cache when offline. Cache-first
+  // here is what kept an old stylesheet alive after an update.
+  if (request.mode === 'navigate' || /\.(?:html|css|js|webmanifest)$/i.test(url.pathname)) {
     event.respondWith(
       (async () => {
-        const cached =
-          (await caches.match(request, { ignoreSearch: true })) ||
-          (await caches.match('./index.html'));
-
-        if (cached) {
-          return cached;
+        try {
+          const response = await fetch(request);
+          if (response && response.ok) {
+            const cache = await caches.open(CACHE_NAME);
+            await cache.put(request, response.clone());
+          }
+          return response;
+        } catch {
+          return (
+            (await caches.match(request, { ignoreSearch: true })) ||
+            (request.mode === 'navigate' ? await caches.match('./index.html') : null) ||
+            Response.error()
+          );
         }
-
-        return (
-          (await revalidate) ||
-          (await caches.match('./index.html')) ||
-          Response.error()
-        );
       })()
     );
     return;

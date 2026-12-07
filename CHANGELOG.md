@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.12
+
+### New
+- Long-press a file (or right-click on desktop) for a full action sheet: Open, favourite, Rename, Share, Save a copy, Duplicate and Properties, plus Delete.
+- Properties dialog shows name, pages, size, favourite state, reading position and last-opened time.
+
+### Fixed
+- Scrolling did not work on Android at all: `overflow-x:hidden` on html/body turned the page into a nested scroll container in the Android WebView. The app now uses `overflow-x:clip`, which hides sideways overflow without blocking touch scrolling.
+- After installing an APK over an older build, the old cached HTML/CSS could survive; service-worker caches are now dropped once per APK update and the app shell is fetched fresh.
+
 ## 1.11
 
 ### New

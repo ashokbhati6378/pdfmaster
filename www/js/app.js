@@ -109,6 +109,34 @@ function thumbHtml(rec, cls) {
 const progressBar = rec => (rec.pages > 1 && rec.page > 1)
   ? `<span class="fr-prog" title="Read ${Math.round((rec.page / rec.pages) * 100)}%"><i style="width:${Math.min(100, Math.round((rec.page / rec.pages) * 100))}%"></i></span>` : '';
 
+/* Long-press (touch) / right-click (mouse) helper. The synthetic click that
+   follows a long press is swallowed so the file doesn't open underneath. */
+function longPress(node, handler, ms = 520) {
+  let timer = 0, sx = 0, sy = 0, fired = false;
+  const cancel = () => { clearTimeout(timer); timer = 0; };
+  node.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    sx = e.clientX; sy = e.clientY; fired = false;
+    cancel();
+    timer = setTimeout(() => {
+      timer = 0; fired = true;
+      try { navigator.vibrate?.(12); } catch (_) { }
+      handler(e);
+    }, ms);
+  });
+  node.addEventListener('pointermove', e => {
+    if (timer && (Math.abs(e.clientX - sx) > 12 || Math.abs(e.clientY - sy) > 12)) cancel();
+  });
+  ['pointerup', 'pointercancel', 'pointerleave', 'dragstart'].forEach(ev => node.addEventListener(ev, cancel));
+  node.addEventListener('contextmenu', e => { e.preventDefault(); cancel(); fired = false; handler(e); });
+  node.addEventListener('click', e => {
+    if (!fired) return;
+    fired = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+}
+
 function fileCard(rec) {
   const b = el('button', 'file-card', `
     ${thumbHtml(rec, 'fc-thumb')}
@@ -117,6 +145,8 @@ function fileCard(rec) {
     <small>${rec.pages || '–'} pages · ${fmtSize(rec.size)}</small>${progressBar(rec)}`);
   b.dataset.id = rec.id;
   b.onclick = () => openReader(rec);
+  b.title = 'Long-press for rename, share, info…';
+  longPress(b, () => fileActions(rec));
   return b;
 }
 
@@ -142,31 +172,66 @@ function fileRow(rec, { star = true, open = true } = {}) {
     row.setAttribute('role', 'button');
     row.onclick = () => openReader(rec);
     row.onkeydown = e => { if (e.key === 'Enter') openReader(rec); };
+    row.title = 'Long-press for rename, share, info…';
+    longPress(row, () => fileActions(rec));
   }
   return row;
 }
 
 function fileActions(rec) {
-  const body = el('div');
-  const add = (name, label, fn, danger) => {
+  const body = el('div', 'action-list');
+  const add = (name, label, hint, fn, danger) => {
     const b = el('button', 'file-row', `
       <span class="fr-thumb" ${danger ? 'style="color:var(--danger)"' : ''}>${ic(name, 19)}</span>
-      <span class="fr-body"><b ${danger ? 'style="color:var(--danger)"' : ''}>${label}</b></span>`);
-    b.onclick = () => { s.close(); fn(); };
+      <span class="fr-body">
+        <b ${danger ? 'style="color:var(--danger)"' : ''}>${label}</b>
+        ${hint ? `<small>${hint}</small>` : ''}
+      </span>`);
+    b.onclick = async () => { s.close(); try { await fn(); } catch (e) { toast(e.message || String(e)); } };
     body.appendChild(b);
   };
-  add('star', rec.favorite ? 'Remove from favourites' : 'Add to favourites', async () => { await toggleFav(rec.id); refreshLists(); });
-  add('pen', 'Rename', () => renameFile(rec));
-  add('share', 'Share', async () => {
+  add('doc', 'Open', 'Read or edit this PDF', () => openReader(rec));
+  add('star', rec.favorite ? 'Remove from favourites' : 'Add to favourites', '', async () => { await toggleFav(rec.id); refreshLists(); });
+  add('pen', 'Rename', 'Change the file name', () => renameFile(rec));
+  add('share', 'Share', 'Send to WhatsApp, Drive, email…', async () => {
     const full = await getFile(rec.id);
     if (!full || !full.bytes) return toast('File not found');
     const { shareBlob } = await import('./core.js');
     const ok = await shareBlob(new Blob([full.bytes], { type: 'application/pdf' }), rec.name);
     if (!ok) toast('Sharing is not supported here');
   });
-  add('trash', 'Delete from library', () => confirmDelete(rec), true);
+  add('download', 'Save a copy', 'Download the original PDF', async () => {
+    const full = await getFile(rec.id);
+    if (!full || !full.bytes) return toast('File not found');
+    const { saveBytes } = await import('./core.js');
+    saveBytes(full.bytes, rec.name);
+    toast('Saving a copy…');
+  });
+  add('pages', 'Duplicate', 'Keep the original and make a copy', async () => {
+    const full = await getFile(rec.id);
+    if (!full || !full.bytes) return toast('File not found');
+    const name = rec.name.replace(/\.pdf$/i, '') + ' copy.pdf';
+    await saveToLibrary(name, full.bytes);
+    toast('Duplicate created');
+    refreshLists();
+  });
+  add('info', 'Properties', 'Size, pages and reading position', () => fileInfo(rec));
+  add('trash', 'Delete from library', 'The PDF file itself is not touched', () => confirmDelete(rec), true);
   const s = sheet(rec.name, body);
   s.body.style.padding = '0 16px 24px';
+}
+
+function fileInfo(rec) {
+  const row = (k, v) => `<div class="kv"><span>${k}</span><b>${escapeHtml(String(v))}</b></div>`;
+  const body = el('div', 'info-list', [
+    row('Name', rec.name),
+    row('Pages', rec.pages || '–'),
+    row('Size', fmtSize(rec.size)),
+    row('Favourite', rec.favorite ? 'Yes' : 'No'),
+    row('Reading position', rec.pages ? `Page ${rec.page || 1} of ${rec.pages}` : '–'),
+    row('Last opened', rec.openedAt ? new Date(rec.openedAt).toLocaleString() : '–'),
+  ].join(''));
+  modal({ title: 'Properties', body, actions: [{ label: 'Close' }] });
 }
 function refreshLists() { renderHome(); if (state.view === 'files') renderFiles(); }
 function renameFile(rec) {
@@ -844,7 +909,20 @@ async function boot() {
   wire();
   await renderHome();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js').catch(() => { });
+    // When a new worker replaces an existing one (i.e. after an app update),
+    // reload once so the fresh HTML/CSS/JS is used immediately instead of on
+    // the next launch. A first-ever install has no controller and is skipped.
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) return;
+      const last = +(sessionStorage.getItem('swRefreshAt') || 0);
+      if (Date.now() - last < 8000) return;
+      sessionStorage.setItem('swRefreshAt', String(Date.now()));
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js')
+      .then(reg => { reg.update().catch(() => { }); })
+      .catch(() => { });
   }
   const p = new URLSearchParams(location.search).get('open');
   if (p) { const rec = await getFile(p); if (rec) openReader(rec); }

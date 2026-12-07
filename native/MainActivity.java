@@ -58,6 +58,34 @@ public class MainActivity extends BridgeActivity {
     super.onCreate(savedInstanceState);
     getBridge().getWebView().addJavascriptInterface(new Host(), "PdfMasterHost");
     handleIntent(getIntent());
+    refreshStaleWebCache();
+  }
+
+  /**
+   * Android keeps WebView data (localStorage, IndexedDB, service worker cache)
+   * when an APK is installed over an older build, so the previous release's
+   * cached HTML/CSS can survive an update. When the APK changes, drop only the
+   * service-worker caches - the file library and the private vault live in
+   * IndexedDB/localStorage - then reload once so the new UI is used right away.
+   */
+  private void refreshStaleWebCache() {
+    try {
+      long installed = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+      android.content.SharedPreferences sp = getSharedPreferences("pdfmaster_native", MODE_PRIVATE);
+      if (!sp.contains("installedAt")) {
+        sp.edit().putLong("installedAt", installed).apply();
+        return; // first launch ever - nothing stale to clear
+      }
+      if (sp.getLong("installedAt", 0) == installed) return;
+      sp.edit().putLong("installedAt", installed).apply();
+      getBridge().getWebView().postDelayed(() -> {
+        String js = "(async()=>{try{const ks=await caches.keys();"
+          + "await Promise.all(ks.filter(k=>k.indexOf('pdfmaster-')===0).map(k=>caches.delete(k)));"
+          + "const rs=await navigator.serviceWorker.getRegistrations();"
+          + "await Promise.all(rs.map(r=>r.unregister()));}catch(e){}location.reload();})();";
+        getBridge().getWebView().evaluateJavascript(js, null);
+      }, 2200);
+    } catch (Exception ignored) { }
   }
 
   @Override

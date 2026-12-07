@@ -874,10 +874,22 @@ button.ghost,.btn.ghost{background:var(--glass-2);border:0;box-shadow:none;borde
 .theme-sw i::after{content:"";position:absolute;right:0;bottom:0;width:46%;height:46%;border-radius:12px 0 0 0;background:var(--sw-accent)}
 .theme-sw[aria-pressed="true"]{border-color:var(--accent);color:var(--ink)}
 
+/* long-press file menu + properties */
+.action-list{display:flex;flex-direction:column;gap:8px;padding:4px 0 6px}
+.action-list .file-row{padding:10px 12px;border-radius:14px}
+.info-list{padding:2px 0 6px}
+.kv{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding:10px 0;border-bottom:1px solid var(--stroke)}
+.kv:last-child{border-bottom:0}
+.kv span{font-size:13px;color:var(--ink-2);flex:none}
+.kv b{font-size:13.5px;font-weight:620;text-align:right;word-break:break-word;min-width:0}
 
-/* ---------- always fit the phone: never let content widen the viewport ---------- */
-html{width:100%;max-width:100%;overflow-x:hidden;-webkit-text-size-adjust:100%;text-size-adjust:100%}
-body{width:100%;max-width:100vw;overflow-x:hidden;position:relative}
+
+/* ---------- always fit the phone: never let content widen the viewport ----------
+   NOTE: use overflow-x:clip, never hidden. On Android WebView, overflow-x:hidden
+   on html/body turns the page into a nested scroll container and kills touch
+   scrolling completely. clip hides the overflow without creating a scroll box. */
+html{width:100%;max-width:100%;overflow-x:clip;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{width:100%;max-width:100%;overflow-x:clip;position:relative}
 .view,.pad,main{max-width:100%;min-width:0}
 img,canvas,video,svg{max-width:100%}
 .page-wrap .pg{max-width:none}                 /* zoomed pages scroll inside their own holder */
